@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-worker"
+version = "0.1.0"
+description = "Fintris AI-Worker: 요청 큐에서 꺼내 요청에 적힌 대로 추론하고 결과를 돌려주는 노드"
+requires-python = ">=3.11"
+# 필수 의존성은 최소로 (docs/DECISIONS.md D33). 새 라이브러리는 꼭 필요할 때만.
+dependencies = ["pyyaml>=6"]
+
+[project.optional-dependencies]
+# 부모 프로세스(큐 연결)
+sqs = ["boto3"]
+# Jeff 엔진 환경. Jeff 라이브러리(git, PyPI에 없음)는 4단계에서 커밋을 고정해 추가한다.
+# CUDA용 torch는 README 순서대로 먼저 설치한다.
+jeff = ["torch", "transformers"]
+# LLM 엔진 환경
+openai = ["openai>=1"]
+ollama = ["ollama"]
+vllm = ["vllm; sys_platform == 'linux'"]
+llm = ["ai-worker[openai,ollama]"]
+all = ["ai-worker[sqs,jeff,llm,vllm]"]
+# 개발용 (노드에는 설치하지 않음)
+dev = ["pytest"]
+
+[tool.setuptools.packages.find]
+include = ["ai_worker*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["integration: 실제 엔진·큐가 필요한 테스트 (선택 실행)"]

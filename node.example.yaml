@@ -1,0 +1,37 @@
+# 노드 설정 예시. 복사해서 node.yaml로 쓴다 (node.yaml은 커밋하지 않는다).
+# 경로·주소는 이 파일(노드 설정)에만 적는다. 요청은 모델 '이름'만 부른다.
+
+node:
+  id: example-node            # 운영 식별용. 라우팅·중복 제거 키로 쓰지 않는다.
+
+gpus:                         # GPU 없는 노드는 비워 둔다.
+  - id: 0
+    reserve_gb: 2             # 운영체제·기타 프로그램 몫
+
+queues:                       # 이 노드가 볼 요청 큐. 큐 약속(받을 모델 목록)을 전부 처리할 수 있어야 한다 (DESIGN 7.8).
+  - name: jeff
+    url: https://sqs.<region>.amazonaws.com/<계정번호>/<jeff-요청-큐>
+    models: [jeff-classifier]
+  - name: llm
+    url: https://sqs.<region>.amazonaws.com/<계정번호>/<llm-요청-큐>
+    models: [qwen-chat]
+
+result_queue:
+  url: https://sqs.<region>.amazonaws.com/<계정번호>/<공용-결과-큐>
+
+models:                       # 이 노드가 시작할 때 준비하는 모델 (요청은 이 중에서 이름으로 고른다)
+  - name: jeff-classifier
+    backend: jeff.local
+    python: <Jeff 엔진 가상 환경의 python 경로>
+    base: <원본 Jeff 모델 폴더>
+    adapter: <학습한 어댑터 폴더>
+    gpu: 0
+    vram_gb: 3
+    max_concurrency: 1
+  - name: qwen-chat
+    backend: llm.openai        # llm.vllm / llm.ollama / llm.openai
+    python: <LLM 엔진 가상 환경의 python 경로>
+    base_url: http://localhost:8000/v1
+    served_name: <서버가 부르는 모델 이름>
+    api_key_env: LLM_API_KEY   # 키 값은 .env에만
+    max_concurrency: 4
