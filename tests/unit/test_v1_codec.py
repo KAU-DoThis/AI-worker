@@ -155,7 +155,7 @@ def test_encode_jeff_success_is_probabilities_only():
 def test_encode_llm_keeps_tool_calls():
     response = {"choices": [{"message": {"role": "assistant", "tool_calls": [{"id": "t1"}]}}], "usage": {"x": 1}}
     out = json.loads(llm.encode(Success("r-2", "node-b", "m", LlmResponse(response))))
-    assert out["result"] == response and "expires_at" not in out
+    assert out["result"] == response and out["expires_at"] is None
 
 
 @pytest.mark.parametrize("code, retryable", [(ErrorCode.TIMEOUT, True), (ErrorCode.BAD_REQUEST, False)])
@@ -168,3 +168,36 @@ def test_encode_failure(code, retryable):
 def test_encode_rejects_nan():
     with pytest.raises(ValueError):
         jeff.encode(Success("r-1", "n", "m", JeffScore({"a": float("nan")})))
+
+
+# 바깥 객체(1) → payload(2) → messages 배열(3) → 메시지 객체(4) → 그 안에 배열을 더 쌓는다
+@pytest.mark.parametrize("depth, too_deep", [(64, False), (65, True), (1100, True)])
+def test_depth_limit_is_fixed_not_recursion_limit(depth, too_deep):
+    extra = depth - 4
+    nested = "[" * extra + "]" * extra
+    body = ('{"v": 1, "task": "llm", "request_id": "r-2", "model": "m", "expires_at": 1763380000.0, '
+            '"payload": {"messages": [{"role": "user", "n": %s}]}}' % nested)
+    out = llm.decode(body)
+    if too_deep:
+        assert out == FormatError("too_deep")
+    else:
+        assert isinstance(out, LlmRequest)
+
+
+def test_brackets_inside_strings_do_not_count():
+    body = json.dumps(llm_msg(payload={"messages": [{"role": "user", "content": "[" * 500 + '\\"{' * 100}]}))
+    assert isinstance(llm.decode(body), LlmRequest)
+
+
+@pytest.mark.parametrize("content", [r'"\ud800"', r'"\udfff"', r'"a\ud800b"', r'"ok", "\udfff": 1'],
+                         ids=["high", "low", "middle", "in-key"])
+def test_lone_surrogate_escape_keeps_id(content):
+    body = json.dumps(llm_msg(payload={"messages": [{"role": "user", "content": "X"}]})).replace('"X"', content)
+    assert llm.decode(body) == FormatError("bad_string", "r-2")
+
+
+def test_surrogate_pair_escape_is_fine():
+    body = json.dumps(llm_msg(payload={"messages": [{"role": "user", "content": "X"}]})).replace('"X"', '"\\ud83d\\ude00"')
+    assert "\\ud83d\\ude00" in body  # 실제 이모지가 아니라 JSON 이스케이프 쌍
+    req = llm.decode(body)
+    assert isinstance(req, LlmRequest) and req.messages[0]["content"] == "\U0001F600"

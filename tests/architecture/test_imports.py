@@ -58,7 +58,8 @@ def imported_names(source: str, module: str, is_init: bool) -> list[str]:
     return out
 
 
-_DYNAMIC_NAMES = {"__import__", "__builtins__", "eval", "exec", "compile", "import_module", "__loader__", "__spec__"}
+_DYNAMIC_NAMES = {"__import__", "__builtins__", "eval", "exec", "compile", "import_module", "__loader__", "__spec__",
+                  "globals", "locals", "vars"}  # globals()[계산된 이름] 같은 우회
 _DYNAMIC_ATTRS = {"__import__", "__builtins__", "import_module", "__loader__", "__spec__"}  # re.compile 등은 허용
 
 
@@ -137,6 +138,8 @@ def test_import_rules(path: Path):
     ('exec("import boto3")', "host.launcher"),
     ('__builtins__["__imp" + "ort__"]("boto3")', "core.processing.lane"),
     ('m = "importlib.import_module"', "schemas.internal"),
+    ('def f():\n    k = "__built" + "ins__"\n    return globals()[k]', "core.runtime.bootstrap"),
+    ('vars(object)', "host.proxy"),
 ], ids=lambda v: v if isinstance(v, str) and "\n" not in v and len(v) < 40 else None)
 def test_checker_catches_violations(source, module):
     assert violations(source, module), f"놓침: {module}: {source!r}"
@@ -160,20 +163,32 @@ PARENT_MODULES = sorted(
 )
 
 
-def test_parent_modules_load_no_child_code():
-    """정적 검사를 피한 경로가 있어도, 부모 쪽 모듈을 실제로 불렀을 때 자식 전용 코드·엔진 라이브러리가
-    올라오지 않는지 새 인터프리터에서 확인한다 (import 시점에 실행되는 경로만 잡는다)."""
+CHILD_SIDE_LOADED = ("ai_worker.inference", "ai_worker.host.child_main",
+                     "torch", "transformers", "vllm", "openai", "ollama")
+
+
+def _loaded_after_import(modules: list[str], forbidden: tuple[str, ...]) -> str:
     import subprocess
     code = (
         "import sys, importlib\n"
-        f"for m in {PARENT_MODULES!r}: importlib.import_module('ai_worker.' + m)\n"
-        "bad = sorted(n for n in sys.modules if n.startswith(('ai_worker.inference', 'ai_worker.host.child_main',"
-        " 'ai_worker.transport', 'torch', 'transformers', 'vllm', 'openai', 'ollama', 'boto3', 'botocore')))\n"
-        "print(','.join(bad))\n"
+        f"for m in {modules!r}: importlib.import_module('ai_worker.' + m)\n"
+        f"print(','.join(sorted(n for n in sys.modules if n.startswith({forbidden!r}))))\n"
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                          cwd=ROOT.parent, timeout=60, check=True)
-    assert out.stdout.strip() == ""
+    return out.stdout.strip()
+
+
+def test_parent_modules_load_no_child_code():
+    """정적 검사는 실수 방지용이고 보안 경계가 아니다. 그래서 부모 쪽 모듈을 새 인터프리터에서 실제로 불러
+    자식 전용 코드·엔진 라이브러리(그리고 core 등은 큐 구현까지)가 올라오지 않는지 한 번 더 본다.
+    import 시점에 실행되는 경로만 잡는다. 함수 안의 지연 호출은 조립 경로를 실제로 돌리는 테스트(3·6단계)가 맡는다."""
+    assert _loaded_after_import(PARENT_MODULES, CHILD_SIDE_LOADED + ("ai_worker.transport", "boto3", "botocore")) == ""
+
+
+def test_main_assembly_loads_no_child_code():
+    """__main__(부모 조립점)은 transport·boto3는 써도 되지만 자식 전용 코드·엔진 라이브러리는 안 된다."""
+    assert _loaded_after_import(["__main__"], CHILD_SIDE_LOADED) == ""
 
 
 def test_package_inits_reexport_nothing():

@@ -33,6 +33,7 @@ from .internal import (
 
 VERSION = 1
 DEFAULT_MAX_BODY_BYTES = 256 * 1024  # SQS 메시지 상한. 실제 값은 설정·큐 약속으로 (승현과 합의)
+MAX_DEPTH = 64  # 객체·배열 중첩 상한. 넘으면 request_id도 믿지 않는다 (파서 재귀 한계에 기대지 않음)
 
 # 잠정: 승현과 합의할 값. 로그에 남는 칸이라 글자 종류·길이를 묶는다 (원칙 17).
 _ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
@@ -61,6 +62,8 @@ class V1Codec:
     def decode(self, body: str) -> InferenceRequest | FormatError:
         if len(body.encode("utf-8", errors="surrogatepass")) > self._max:
             return FormatError("too_large")
+        if _too_deep(body, MAX_DEPTH):
+            return FormatError("too_deep")  # 해석 전에 거름. ID를 안전하게 읽을 수 없으므로 ID 없음
         try:
             data, duplicated, bad_number = _load(body)
         except _Invalid as error:
@@ -77,6 +80,8 @@ class V1Codec:
             return FormatError("duplicate_key", request_id)
         if bad_number:
             return FormatError("bad_number", request_id)
+        if _has_bad_string(data):
+            return FormatError("bad_string", request_id)
 
         try:
             return self._build(data, request_id)
@@ -136,8 +141,7 @@ class V1Codec:
             }
         else:
             raise TypeError("unknown result type")
-        if result.expires_at is not None:
-            message["expires_at"] = result.expires_at
+        message["expires_at"] = result.expires_at  # 모르면 null (model과 같음)
         return json.dumps(message, ensure_ascii=False, allow_nan=False)
 
 
@@ -196,6 +200,52 @@ def _load(body: str) -> tuple[Any, dict[int, set[str]], bool]:
     except (json.JSONDecodeError, RecursionError):
         raise _Invalid("not_json") from None
     return data, duplicated, bad_number
+
+
+def _too_deep(body: str, limit: int) -> bool:
+    """문자열 밖의 괄호만 세어 중첩 깊이를 잰다 (재귀 없음). 문법 검사는 json이 한다."""
+    depth = 0
+    in_string = escaped = False
+    for ch in body:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch in "[{":
+            depth += 1
+            if depth > limit:
+                return True
+        elif ch in "]}":
+            depth -= 1
+    return False
+
+
+def _has_bad_string(data: Any) -> bool:
+    """UTF-8로 못 바꾸는 문자열(단독 서로게이트 \\ud800 등)이 값이나 키에 있는가. 깊이는 MAX_DEPTH로 묶여 있다."""
+    stack = [data]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            strings = [item]
+        elif isinstance(item, dict):
+            strings = list(item.keys())
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+            continue
+        else:
+            continue
+        for text in strings:
+            try:
+                text.encode("utf-8")
+            except UnicodeEncodeError:
+                return True
+    return False
 
 
 def _match(value: Any, pattern: re.Pattern[str]) -> str | None:

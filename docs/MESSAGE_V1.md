@@ -15,7 +15,8 @@ AI 서버 ↔ 워커 큐 메시지. **승현 형식이 확정되기 전까지의
 | `payload` | O | 종류별 (아래) |
 
 - `reply_to`는 받아도 무시한다. 결과는 노드 설정의 공용 결과 큐 하나로만 간다.
-- 메시지 크기 상한(기본 256KB), 중복 키, `NaN`·`Infinity`, 너무 깊은 중첩은 형식 오류다.
+- 형식 오류: 크기 상한(기본 256KB) 초과, 중첩 64단 초과, 중복 키, `NaN`·`Infinity`·범위 밖 숫자(유한하지 않은 실수, 64비트 밖 정수), UTF-8로 못 바꾸는 문자열(짝 없는 서로게이트 이스케이프 등).
+- 크기·중첩 초과이거나 `request_id`를 못 읽으면(없음·형식 틀림·중복) 결과 없이 버린다. 그 밖의 형식 오류는 `BAD_REQUEST` 결과를 보낸다.
 
 ## Jeff 요청 `payload`
 
@@ -61,9 +62,9 @@ LLM 성공이면 `result`는 엔진 응답 그대로다 (`tool_calls` 포함).
 실패:
 ```json
 {"v": 1, "request_id": "r-1", "ok": false, "node_id": "jh-pc", "model": null,
- "result": null, "error": {"code": "BAD_REQUEST"}, "retryable": false}
+ "result": null, "error": {"code": "BAD_REQUEST"}, "retryable": false, "expires_at": null}
 ```
-- `model`·`expires_at`은 확보한 경우에만 들어간다 (형식 오류면 없을 수 있음).
+- `model`·`expires_at` 칸은 항상 있다. 확보하지 못했으면 `null`이다 (형식 오류 등).
 - `request_id`를 못 읽은 형식 오류는 결과를 보내지 않는다 (받을 곳이 없음).
 
 | 오류 코드 | 재시도 가능 | 뜻 |
