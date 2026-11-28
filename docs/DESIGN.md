@@ -128,9 +128,10 @@ AI-Worker/
 │   │   ├── jeff/local.py
 │   │   └── llm/
 │   │       ├── vllm_backend.py
-│   │       ├── ollama_backend.py
-│   │       ├── openai_backend.py
-│   │       └── http_json.py        두 백엔드 공용 HTTP: 리다이렉트·압축·프록시 거절, 응답 크기 상한, 오류 본문 안 읽음 (D39)
+│   │       ├── ollama_backend.py   개발·시험용만 (D41)
+│   │       ├── openai_backend.py   워커 밖 원격 모델용 (학교 Qwen·큰 외부). 본체 아님
+│   │       └── http_json.py        두 원격 백엔드 공용 HTTP: 리다이렉트·압축·프록시 거절, 응답 크기 상한, 오류 본문 안 읽음 (D39)
+│   ├── inference/echo.py           시험용 엔진 debug.echo: 모델 없이 통로·장애 시험 (설정으로만 동작)
 │   └── transport/                  큐 구현 (contracts.transport 구현)
 │       ├── sqs_source.py           RequestSource 구현 (boto3): 메시지 ID·핸들·원문 반환, 핸들 하나의 숨김 시간 변경
 │       └── sqs_sink.py             ResultSink 구현 (boto3)
@@ -200,8 +201,8 @@ AI-Worker/
 ```toml
 sqs    = ["boto3"]
 jeff   = ["torch", "transformers"]   # Jeff(git)는 4단계에서 검증한 전체 커밋 해시로 고정해 추가
-openai = ["httpx"]   # SDK 없이 OpenAI 호환 API를 직접 (D39)
-ollama = ["httpx"]   # SDK 없이 /api/chat 직접 (D39)
+openai = ["httpx"]   # 원격 모델용 HTTP 클라이언트 (D39)
+ollama = ["httpx"]   # 개발·시험용 (D39·D41)
 vllm   = ["vllm; sys_platform == 'linux'"]
 llm    = ["ai-worker[openai,ollama]"]
 all    = ["ai-worker[sqs,jeff,llm,vllm]"]

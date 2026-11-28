@@ -1,4 +1,6 @@
-"""Ollama 백엔드. 응답 가공 없음, 옵션은 거르지 않고 전달. (3단계)
+"""Ollama 백엔드: **개발·시험용만** (D41). 응답 가공 없음, 옵션은 거르지 않고 전달. (3단계)
+
+Ollama는 따로 떠 있는 서버(포트)라 자체 추론·포트 없음 원칙과 맞지 않는다. 시연·운영 노드 설정에는 넣지 않는다.
 
 `/api/chat`을 http_json으로 직접 부른다 (SDK를 쓰지 않는 이유와 HTTP 안전장치는 http_json.py).
 
@@ -24,6 +26,8 @@ RESERVED_OPTIONS = frozenset({"model", "messages", "stream"})
 
 
 class OllamaBackend:
+    cancel_stops_work = False  # 연결을 끊어도 원격 서버가 생성을 멈췄는지 모른다 (DESIGN 7.3)
+
     def __init__(self, *, host: str, transport: Any = None,
                  max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES) -> None:
         if not host:
