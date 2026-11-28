@@ -17,8 +17,8 @@ sqs = ["boto3"]
 # CUDA용 torch는 README 순서대로 먼저 설치한다.
 jeff = ["torch", "transformers"]
 # LLM 엔진 환경
-openai = ["openai>=1"]
-ollama = ["ollama"]
+openai = ["httpx>=0.27,<1"]  # openai SDK는 쓰지 않음: OpenAI 호환 API를 httpx로 직접 (09 리뷰, D39)
+ollama = ["httpx>=0.27,<1"]  # ollama SDK도 쓰지 않음 (D39)
 vllm = ["vllm; sys_platform == 'linux'"]
 llm = ["ai-worker[openai,ollama]"]
 all = ["ai-worker[sqs,jeff,llm,vllm]"]

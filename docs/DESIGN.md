@@ -91,7 +91,8 @@ AI-Worker/
 │   ├── schemas/                    주고받는 모양 (외부 의존 없음)
 │   │   ├── internal.py             워커 내부 요청·결과
 │   │   ├── errors.py               오류 코드 + 재시도 가능 여부
-│   │   └── v1.py                   AI 서버 메시지 형식 ↔ 내부 변환 (MessageCodec 모양을 따름, contracts는 import하지 않음)
+│   │   ├── v1.py                   AI 서버 메시지 형식 ↔ 내부 변환 (MessageCodec 모양을 따름, contracts는 import하지 않음)
+│   │   └── jsonsafe.py             믿을 수 없는 JSON 읽기 (숫자·문자열·중첩·중복 키 검사). v1과 LLM 백엔드가 같이 씀
 │   ├── contracts/                  약속만 (구현 없음)
 │   │   ├── inference.py            JeffEngine.score / LlmEngine.generate
 │   │   ├── engine.py               EngineHandle: 시작·준비 대기·호출·중지, 세대 번호, 종료 알림 등록 (자식 프로세스를 다루는 약속)
@@ -128,7 +129,8 @@ AI-Worker/
 │   │   └── llm/
 │   │       ├── vllm_backend.py
 │   │       ├── ollama_backend.py
-│   │       └── openai_backend.py
+│   │       ├── openai_backend.py
+│   │       └── http_json.py        두 백엔드 공용 HTTP: 리다이렉트·압축·프록시 거절, 응답 크기 상한, 오류 본문 안 읽음 (D39)
 │   └── transport/                  큐 구현 (contracts.transport 구현)
 │       ├── sqs_source.py           RequestSource 구현 (boto3): 메시지 ID·핸들·원문 반환, 핸들 하나의 숨김 시간 변경
 │       └── sqs_sink.py             ResultSink 구현 (boto3)
@@ -198,8 +200,8 @@ AI-Worker/
 ```toml
 sqs    = ["boto3"]
 jeff   = ["torch", "transformers"]   # Jeff(git)는 4단계에서 검증한 전체 커밋 해시로 고정해 추가
-openai = ["openai"]
-ollama = ["ollama"]
+openai = ["httpx"]   # SDK 없이 OpenAI 호환 API를 직접 (D39)
+ollama = ["httpx"]   # SDK 없이 /api/chat 직접 (D39)
 vllm   = ["vllm; sys_platform == 'linux'"]
 llm    = ["ai-worker[openai,ollama]"]
 all    = ["ai-worker[sqs,jeff,llm,vllm]"]

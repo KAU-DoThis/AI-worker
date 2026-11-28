@@ -13,7 +13,8 @@ import math
 import re
 from typing import Any
 
-from .errors import RETRYABLE
+from . import jsonsafe
+from .errors import RETRYABLE, ErrorCode
 from .internal import (
     JEFF,
     LLM,
@@ -33,6 +34,7 @@ from .internal import (
 
 VERSION = 1
 DEFAULT_MAX_BODY_BYTES = 256 * 1024  # SQS 메시지 상한. 실제 값은 설정·큐 약속으로 (승현과 합의)
+DEFAULT_MAX_RESULT_BYTES = 256 * 1024  # 결과 큐 메시지 상한
 MAX_DEPTH = 64  # 객체·배열 중첩 상한. 넘으면 request_id도 믿지 않는다 (파서 재귀 한계에 기대지 않음)
 
 # 잠정: 승현과 합의할 값. 로그에 남는 칸이라 글자 종류·길이를 묶는다 (원칙 17).
@@ -50,37 +52,40 @@ class _Invalid(Exception):
 class V1Codec:
     """큐 하나에 하나. task = 이 큐가 받는 요청 종류."""
 
-    def __init__(self, task: TaskKind, *, max_body_bytes: int = DEFAULT_MAX_BODY_BYTES) -> None:
+    def __init__(self, task: TaskKind, *, max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
+                 max_result_bytes: int = DEFAULT_MAX_RESULT_BYTES) -> None:
         if task not in (JEFF, LLM):
             raise ValueError("task must be 'jeff' or 'llm'")
-        if max_body_bytes <= 0:
-            raise ValueError("max_body_bytes must be positive")
+        if max_body_bytes <= 0 or max_result_bytes < 1024:
+            raise ValueError("size limits too small")
         self._task = task
         self._max = max_body_bytes
+        self._max_result = max_result_bytes
 
     # ---- 받기 ----
     def decode(self, body: str) -> InferenceRequest | FormatError:
         if len(body.encode("utf-8", errors="surrogatepass")) > self._max:
             return FormatError("too_large")
-        if _too_deep(body, MAX_DEPTH):
+        if jsonsafe.too_deep(body, MAX_DEPTH):
             return FormatError("too_deep")  # 해석 전에 거름. ID를 안전하게 읽을 수 없으므로 ID 없음
         try:
-            data, duplicated, bad_number = _load(body)
-        except _Invalid as error:
-            return FormatError(error.reason)
+            parsed = jsonsafe.loads(body)
+        except jsonsafe.NotJson:
+            return FormatError("not_json")
+        data = parsed.data
         if not isinstance(data, dict):
             return FormatError("not_object")
 
         request_id = None
-        if "request_id" not in duplicated.get(id(data), ()):
+        if "request_id" not in parsed.duplicated_in(data):
             request_id = _match(data.get("request_id"), _ID_RE)
         if request_id is None:
             return FormatError("bad_request_id")
-        if duplicated:
+        if parsed.duplicated:
             return FormatError("duplicate_key", request_id)
-        if bad_number:
+        if parsed.bad_number:
             return FormatError("bad_number", request_id)
-        if _has_bad_string(data):
+        if jsonsafe.has_bad_string(data):
             return FormatError("bad_string", request_id)
 
         try:
@@ -120,6 +125,24 @@ class V1Codec:
 
     # ---- 보내기 ----
     def encode(self, result: InferenceResult) -> str:
+        """결과 큐로 보낼 원문. 항상 max_result_bytes 이하를 돌려준다.
+
+        성공 결과가 상한을 넘으면 같은 request_id의 BACKEND_ERROR 실패로 바꾼다 — 판단이 아니라
+        '보낼 수 없음'이라는 사실을 알리는 것이다. 안 바꾸면 발행이 계속 실패해 요청이 반복 처리된다.
+
+        실패 봉투는 항상 들어간다: 봉투 칸(request_id·node_id·model)은 각각 128자 ASCII로 묶여 있고
+        (여기서 다시 확인), 그 경우 실패 봉투는 1KB 미만이며 max_result_bytes의 최솟값은 1KB다.
+        """
+        _check_envelope(result)
+        text = self._dump(result)
+        if isinstance(result, Success) and len(text.encode("utf-8")) > self._max_result:
+            text = self._dump(Failure(result.request_id, result.node_id, ErrorCode.BACKEND_ERROR,
+                                      result.model, result.expires_at))
+        if len(text.encode("utf-8")) > self._max_result:  # 위 불변식이 깨졌다 = 코드 버그
+            raise ValueError("failure envelope exceeds max_result_bytes")
+        return text
+
+    def _dump(self, result: InferenceResult) -> str:
         if isinstance(result, Success):
             if isinstance(result.output, JeffScore):
                 out: Any = {"probabilities": dict(result.output.probabilities)}
@@ -142,110 +165,18 @@ class V1Codec:
         else:
             raise TypeError("unknown result type")
         message["expires_at"] = result.expires_at  # 모르면 null (model과 같음)
-        return json.dumps(message, ensure_ascii=False, allow_nan=False)
+        return json.dumps(message, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
 
-_INT_LIMIT = 2**63 - 1  # 다른 언어(BE·AI 서버)와 주고받을 수 있는 정수 범위
-
-
-def _load(body: str) -> tuple[Any, dict[int, set[str]], bool]:
-    """json으로만 푼다. 객체마다 중복 키를 기록한다 (마지막 값이 이기는 기본 동작으로 ID를 바꿔치는 것 방지).
-
-    숫자는 어디에 있든 유한한 float, 64비트 범위 정수만 받는다. 어긋나면 bad_number를 표시하고
-    해석은 계속해서 request_id를 확보할 수 있게 한다 (형식 오류 → BAD_REQUEST).
-    """
-    duplicated: dict[int, set[str]] = {}
-    keep: list[dict[str, Any]] = []  # id() 재사용 방지용으로 객체를 붙잡아 둔다
-    bad_number = False
-
-    def number_float(text: str) -> float:
-        nonlocal bad_number
-        value = float(text)
-        if not math.isfinite(value):  # 1e400 → inf
-            bad_number = True
-            return 0.0
-        return value
-
-    def number_int(text: str) -> int:
-        nonlocal bad_number
-        if len(text.lstrip("-")) > 19:  # 큰 자릿수는 int() 변환 제한·float 변환 오버플로를 피해 먼저 거름
-            bad_number = True
-            return 0
-        value = int(text)
-        if abs(value) > _INT_LIMIT:
-            bad_number = True
-            return 0
-        return value
-
-    def pairs(items: list[tuple[str, Any]]) -> dict[str, Any]:
-        obj: dict[str, Any] = {}
-        dups: set[str] = set()
-        for key, value in items:
-            if key in obj:
-                dups.add(key)
-            obj[key] = value
-        keep.append(obj)
-        if dups:
-            duplicated[id(obj)] = dups
-        return obj
-
-    def no_constant(_: str) -> Any:
-        nonlocal bad_number
-        bad_number = True  # NaN·Infinity. 해석은 계속해서 request_id를 확보한다
-        return 0.0
-
-    try:
-        data = json.loads(body, object_pairs_hook=pairs, parse_constant=no_constant,
-                          parse_float=number_float, parse_int=number_int)
-    except (json.JSONDecodeError, RecursionError):
-        raise _Invalid("not_json") from None
-    return data, duplicated, bad_number
-
-
-def _too_deep(body: str, limit: int) -> bool:
-    """문자열 밖의 괄호만 세어 중첩 깊이를 잰다 (재귀 없음). 문법 검사는 json이 한다."""
-    depth = 0
-    in_string = escaped = False
-    for ch in body:
-        if in_string:
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == '"':
-                in_string = False
-        elif ch == '"':
-            in_string = True
-        elif ch in "[{":
-            depth += 1
-            if depth > limit:
-                return True
-        elif ch in "]}":
-            depth -= 1
-    return False
-
-
-def _has_bad_string(data: Any) -> bool:
-    """UTF-8로 못 바꾸는 문자열(단독 서로게이트 \\ud800 등)이 값이나 키에 있는가. 깊이는 MAX_DEPTH로 묶여 있다."""
-    stack = [data]
-    while stack:
-        item = stack.pop()
-        if isinstance(item, str):
-            strings = [item]
-        elif isinstance(item, dict):
-            strings = list(item.keys())
-            stack.extend(item.values())
-        elif isinstance(item, list):
-            stack.extend(item)
-            continue
-        else:
-            continue
-        for text in strings:
-            try:
-                text.encode("utf-8")
-            except UnicodeEncodeError:
-                return True
-    return False
+def _check_envelope(result: InferenceResult) -> None:
+    """결과 봉투 칸이 요청 때와 같은 규칙을 지키는가. 어기면 설정·코드 버그이므로 예외 (조용히 자르지 않음).
+    node_id는 node.yaml 검증(config)에서도 같은 규칙으로 막는다."""
+    if _match(result.request_id, _ID_RE) is None or _match(result.node_id, _ID_RE) is None:
+        raise ValueError("request_id/node_id out of contract")
+    if result.model is not None and _match(result.model, _MODEL_RE) is None:
+        raise ValueError("model out of contract")
+    if result.expires_at is not None and (type(result.expires_at) is not float or not math.isfinite(result.expires_at)):
+        raise ValueError("expires_at out of contract")
 
 
 def _match(value: Any, pattern: re.Pattern[str]) -> str | None:

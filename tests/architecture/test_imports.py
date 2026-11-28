@@ -26,7 +26,7 @@ RULES: dict[str, tuple[set[str], set[str]]] = {
     "core": (BASE | {"config", "core"}, set()),
     "host": (BASE | {"host"}, set()),
     "host.child_main": (BASE | {"host", "inference"}, set()),
-    "inference": (BASE | {"inference"}, {"torch", "transformers", "jeff", "openai", "ollama", "vllm"}),
+    "inference": (BASE | {"inference"}, {"torch", "transformers", "jeff", "openai", "ollama", "vllm", "httpx"}),
     "transport": (BASE | {"transport"}, {"boto3", "botocore"}),
     "__main__": (BASE | {"config", "core", "host", "transport"}, set()),
 }

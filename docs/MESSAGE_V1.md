@@ -47,7 +47,13 @@ AI 서버 ↔ 워커 큐 메시지. **승현 형식이 확정되기 전까지의
 | 칸 | 필수 | 값 |
 |---|---|---|
 | `messages` | O | OpenAI 모양 목록. 각 항목에 `role` 문자열. 그 밖의 칸은 그대로 보존 |
-| `options` | - | 객체. temperature·tools 등 전부 거르지 않고 엔진에 넘긴다. 엔진이 거절하면 `BACKEND_ERROR` |
+| `options` | - | 객체. 거르지 않고 엔진에 넘긴다. 엔진이 거절하면 `BACKEND_ERROR`. `model`·`messages`·`stream` 키는 못 쓴다 |
+
+`options`는 그 모델을 맡은 백엔드의 형식 그대로다. 워커는 형식을 바꿔 주지 않는다.
+- OpenAI 호환(학교 Qwen·vLLM 서버 등): 요청 본문 칸 그대로. 예: `{"temperature": 0.2, "max_tokens": 512, "tools": […]}`
+- Ollama: chat 인자 그대로. 예: `{"options": {"temperature": 0.2, "num_ctx": 4096}, "tools": […], "think": false}`
+
+모델별 백엔드는 큐별 모델 목록과 함께 승현과 맞춘다 (DESIGN 7.8).
 
 ## 결과 (공용 결과 큐)
 

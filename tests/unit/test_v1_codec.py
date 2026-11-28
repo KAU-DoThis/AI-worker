@@ -201,3 +201,45 @@ def test_surrogate_pair_escape_is_fine():
     assert "\\ud83d\\ude00" in body  # 실제 이모지가 아니라 JSON 이스케이프 쌍
     req = llm.decode(body)
     assert isinstance(req, LlmRequest) and req.messages[0]["content"] == "\U0001F600"
+
+
+def test_encode_is_compact():
+    text = jeff.encode(Success("r-1", "n", "m", JeffScore({"a": 1.0, "b": 0.0})))
+    assert ", " not in text and '": ' not in text
+
+
+def test_oversized_success_becomes_sendable_failure():
+    codec = V1Codec("llm", max_result_bytes=2048)
+    big = Success("r-2", "node-b", "m", LlmResponse({"pad": "x" * 5000}), EXP)
+    text = codec.encode(big)
+    out = json.loads(text)
+    assert len(text.encode("utf-8")) <= 2048
+    assert out["ok"] is False and out["error"] == {"code": "BACKEND_ERROR"} and out["retryable"] is False
+    assert out["request_id"] == "r-2" and out["model"] == "m" and out["expires_at"] == EXP
+
+
+def test_size_is_counted_in_utf8_bytes():
+    codec = V1Codec("llm", max_result_bytes=2048)
+    korean = Success("r-2", "n", "m", LlmResponse({"t": "가" * 700}))   # 700자 = 2100바이트 > 2048 (글자 수로는 안 넘음)
+    assert json.loads(codec.encode(korean))["ok"] is False
+    fits = Success("r-2", "n", "m", LlmResponse({"t": "가" * 500}))
+    assert json.loads(codec.encode(fits))["ok"] is True
+
+
+def test_max_length_failure_envelope_fits_minimum_limit():
+    codec = V1Codec("llm", max_result_bytes=1024)
+    longest = Success("r" * 128, "n" * 128, "m" * 128, LlmResponse({"pad": "x" * 5000}), 9.99e15)
+    text = codec.encode(longest)
+    assert len(text.encode("utf-8")) <= 1024 and json.loads(text)["ok"] is False
+
+
+@pytest.mark.parametrize("result", [
+    Success("r-1", "n" * 2000, "m", JeffScore({"a": 1.0})),
+    Failure("r-1", "n" * 129, ErrorCode.TIMEOUT),
+    Failure("r 1", "node", ErrorCode.TIMEOUT),
+    Failure("r-1", "node", ErrorCode.TIMEOUT, model="bad model"),
+    Failure("r-1", "node", ErrorCode.TIMEOUT, expires_at=float("inf")),
+], ids=["long-node-success", "long-node-failure", "bad-id", "bad-model", "inf-expiry"])
+def test_out_of_contract_envelope_is_a_bug_not_a_message(result):
+    with pytest.raises(ValueError):
+        V1Codec("llm").encode(result)
