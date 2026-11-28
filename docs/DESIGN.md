@@ -122,7 +122,7 @@ AI-Worker/
 │   │   ├── launcher.py             엔진별 Python으로 자식 실행, EngineHandle 구현. 세대 관리, 자식 종료 시 그 세대의 대기 호출을 한 번만 실패 처리하고 등록된 종료 알림 호출
 │   │   ├── proxy.py                메인 쪽: JeffEngine/LlmEngine 모양으로 자식에 전달, 대기 호출 관리, 늦은 응답 버림
 │   │   ├── child_main.py           자식 입구: 로그 설정 → 어댑터 조립·로드 → 준비 알림 → 요청 처리
-│   │   └── gpu_probe.py            GpuProbe 구현 (pynvml 등, 부모에서 실행)
+│   │   └── gpu_probe.py            GpuProbe 구현 (nvidia-smi 고정 인자·셸 없음, 부모에서 실행)
 │   ├── inference/                  엔진 구현 (자식 프로세스 안에서만 import)
 │   │   ├── jeff/local.py
 │   │   └── llm/
@@ -144,12 +144,12 @@ AI-Worker/
 ├── examples/send_one.py
 ├── node.example.yaml
 ├── .env.example
-├── pyproject.toml                  extras, import-linter 설정
+├── pyproject.toml                  extras, pytest 설정
 └── README.md
 ```
 
 ### 4.2 의존 규칙 (자동 검사)
-아래 표에 없는 import는 금지. `tests/architecture/`와 import-linter로 검사한다.
+아래 표에 없는 import는 금지. `tests/architecture/`의 ast 테스트로 검사한다.
 
 | 패키지 | import 해도 되는 것 | 금지 |
 |---|---|---|
@@ -158,7 +158,7 @@ AI-Worker/
 | `config` | schemas, exceptions, yaml | core, host, inference, transport |
 | `observability` | 표준 라이브러리 | ai_worker 다른 패키지 |
 | `core` | contracts, schemas, exceptions, config, observability | **host, inference, transport, boto3, torch, 엔진 라이브러리** |
-| `host` (child_main 제외) | contracts, schemas, exceptions, observability, pynvml | core, inference, transport, boto3 |
+| `host` (child_main 제외) | contracts, schemas, exceptions, observability (GPU는 nvidia-smi 하위 프로세스) | core, inference, transport, boto3 |
 | `host.child_main` | 위 + inference | core, transport, boto3 |
 | `inference` | contracts, schemas, exceptions, observability, 자기 엔진 라이브러리 | core, host, transport, boto3 |
 | `transport` | contracts, schemas, exceptions, observability, boto3 | core, host, inference |
@@ -166,7 +166,7 @@ AI-Worker/
 
 - 패키지 `__init__.py`는 아무것도 다시 내보내지 않는다(간접 import로 boto3·torch가 끌려오는 것 방지).
 - **조립 지점은 두 곳뿐이다.** 부모 프로세스 조립 = `__main__`, 자식 프로세스 어댑터 조립 = `host/child_main`. 부모 쪽 모듈(`__main__`·core·host의 나머지)이 `host.child_main`이나 `inference`를 import하지 않는지 검사한다.
-- **검사 방식:** 패키지 사이 금지는 import-linter 계약으로, 패키지별 외부 라이브러리 허용 목록은 `tests/architecture/`에서 import 문을 읽어 따로 검사한다.
+- **검사 방식:** `tests/architecture/`에서 ast로 import 문을 읽어, 패키지 사이 금지와 패키지별 외부 라이브러리 허용 목록을 함께 검사한다 (별도 도구 없음, D33).
 - 순환 금지: 위 표는 한 방향이다 (schemas·exceptions → contracts → config·observability → core / host / inference / transport → __main__).
 
 ### 4.3 새로 추가할 때 (어디에 넣나)
@@ -179,10 +179,25 @@ AI-Worker/
 | 새 설정 항목 | `config/schema.py` | 쓰는 쪽 |
 | 새 엔진 상태 | `core/models/engine_state.py` | scheduler·registry 반응 표 |
 
+### 4.4 계약 (2단계 확정, D36~D38)
+코드가 기준이다: `schemas/internal.py`·`errors.py`·`v1.py`, `exceptions.py`, `contracts/*.py`. 요약만 둔다.
+
+| 약속 | 모양 |
+|---|---|
+| 요청 | `JeffRequest(meta, model, input, choices, instructions?, options)` / `LlmRequest(meta, model, messages, options)`. `meta = request_id + expires_at(필수)` |
+| 결과 | `Success(request_id, node_id, model, output, expires_at?)` / `Failure(request_id, node_id, code, model?, expires_at?)`. Jeff output = 확률만, LLM output = 엔진 응답 그대로 |
+| 추론 | `async score(model, input, choices, instructions, options, *, budget_s)` / `async generate(model, messages, options, *, budget_s)` |
+| 엔진 핸들 | `async start() → 세대`, `wait_ready / invoke / stop(세대, *, deadline)`, `on_exit(콜백)`. deadline = 부모 단조 시계 |
+| 큐 | `async receive / delete / change_visibility / release`, `async send`, codec `decode → 요청 또는 FormatError`, `encode` |
+| GPU | `async read() → [GpuMemory(index, total_bytes, free_bytes)]`, 없음 = 빈 목록, 실패 = GpuProbeError |
+
+- v1 와이어 형식(잠정, 승현 전달용)은 `docs/MESSAGE_V1.md`.
+- 요청이 고를 수 있는 것은 등록된 모델 이름뿐이다. 옵션은 추론 API 데이터로만 쓰고, 주소·인증·경로·어댑터·호출할 함수는 설정과 요청 타입에서만 정한다.
+
 ## 5. 선택적 설치
 ```toml
 sqs    = ["boto3"]
-jeff   = ["torch", "transformers", "jeff @ git+https://github.com/firelex/jeff"]
+jeff   = ["torch", "transformers"]   # Jeff(git)는 4단계에서 검증한 전체 커밋 해시로 고정해 추가
 openai = ["openai"]
 ollama = ["ollama"]
 vllm   = ["vllm; sys_platform == 'linux'"]
@@ -193,6 +208,7 @@ all    = ["ai-worker[sqs,jeff,llm,vllm]"]
 - 부모 프로세스 환경: `ai-worker[sqs]`. 자식 환경: 자기 엔진 extra만. 부모·자식은 같은 배포 버전을 쓰고, 시작 시 IPC 버전을 확인한다.
 - vllm은 자기 torch 버전을 고정하므로 jeff와 다른 가상 환경을 쓴다.
 - CUDA용 torch는 README에서 먼저 설치하도록 안내한다.
+- **git 의존성은 반드시 전체 커밋 해시로 고정한다** (`jeff @ git+https://github.com/firelex/jeff@<40자 해시>`). 브랜치·태그만 쓰면 같은 워커 커밋도 설치 시점마다 다른 코드를 받는다.
 - 설정에 있는데 설치 안 된 엔진은 시작할 때 필요한 extra 이름을 알려 주고 멈춘다.
 
 ## 6. 오류 코드 (초안)

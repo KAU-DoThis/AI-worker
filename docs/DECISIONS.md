@@ -39,3 +39,6 @@
 | D33 | 11/26 | 필수 의존성 최소: 기본은 pyyaml만, 새 라이브러리는 꼭 필요할 때만. 설정 검증=dataclasses 직접 검사(pydantic X), 구조 검사=ast 테스트(import-linter X), GPU 읽기=nvidia-smi 고정 인자(pynvml X). 파이썬 3.11 | 워커는 여러 노드·팀원이 설치 — 승현도 불필요 라이브러리 싫어함 |
 | D34 | 11/26 | 레포 = 로컬 산학프로젝트/code/AI-worker 새로 생성(main). 팀 레포 model-worker는 부장이 삭제 예정, 팀 레포 AI-worker는 큰 고비 때 새로 만들어 push | 부장 결정 |
 | D35 | 11/26 | 파일 이름: inference/llm/{vllm,ollama,openai}_backend.py, observability/logs.py — 실제 라이브러리·표준 logging과 이름이 겹쳐 잘못 import되는 것 방지. 역할·위치 변경 없음 | 팀장 판단(이름만) |
+| D36 | 11/28 | **비동기(async)로 통일.** 추론·엔진 핸들·큐·GPU 약속 전부 async, codec만 동기. 기한은 수신 때 단조 시계 절대 기한으로 한 번 바꾸고 호출마다 남은 초(budget_s)를 넘김. boto3·nvidia-smi는 to_thread·asyncio 하위 프로세스로 감쌈 | 기한 취소가 wait_for로 끝나고, 호출 허가·차단 순서(D18)를 잠금 없이 한 곳에서 지킴. 새 라이브러리 없음 (부장 결정, 02 교차검증) |
+| D37 | 11/28 | **2단계 계약 확정** (02 Claude·Codex 안 + 교차검증): 요청 = JeffRequest·LlmRequest(공통 RequestMeta), 결과 = Success·Failure 분리(형식 오류는 request_id만으로도 BAD_REQUEST), 기한 필수(0·무한 = 형식 오류), 엔진 호출마다 세대 전달, 시간 초과는 중단 확인 여부(stopped) 전달, 오류 결과는 코드만, 옵션은 추론 데이터로만(주소·인증·경로는 설정), 중복 키·NaN·깊은 중첩·크기 초과 = 형식 오류 | 두 안 비교, Codex 지적 7개 반영 |
+| D38 | 11/28 | Jeff 결과 = 선택지별 **확률만**(choice·confidence 없음). Jeff 요청에 선택지(순서 있는 목록)·지시문(선택)을 담는다 — 워커의 JEFF_PROMPT_FILE 폐기. 입력은 구조화 객체(잠정, 4단계에서 실제 API 확인) | 원문 41 "확률 분포를 주면 된다", 프롬프트는 위쪽 몫(D1). 두 안 합의 |

@@ -3,7 +3,9 @@
 Fintris의 모델 노드. **요청을 넣으면 그 요청만 한다.**
 요청 큐에서 꺼내서, 요청에 적힌 모델과 옵션으로 추론하고, request_id를 붙여 공용 결과 큐로 돌려준다. 세션·판단·결과 해석은 하지 않는다 (AI 서버 몫).
 
-> 개발 중 (2026-11-26, 1단계: 뼈대). 각 파일 맨 위 한 줄에 맡는 일과 구현 단계가 적혀 있다.
+> 개발 중 (2026-11-28, 2단계: 계약·형식). 각 파일 맨 위 한 줄에 맡는 일과 구현 단계가 적혀 있다. 메시지 형식(잠정)은 `docs/MESSAGE_V1.md`.
+
+테스트: `pip install -e ".[dev]"` 후 `python -m pytest`
 
 ## 구조
 
@@ -27,17 +29,30 @@ Fintris의 모델 노드. **요청을 넣으면 그 요청만 한다.**
 
 파이썬 3.11. 필요한 것만 골라 설치한다.
 
+가상 환경은 **부모 하나 + 쓰는 엔진마다 하나씩** 따로 만든다. 아래 명령을 한 환경에서 이어서 실행하지 않는다. Jeff와 vLLM은 torch 버전이 부딪칠 수 있다.
+
+부모 프로세스 (큐 연결):
+
 ```bash
 python -m venv .venv
 # Windows: .venv\Scripts\activate   /   Linux: source .venv/bin/activate
-
-pip install -e ".[sqs]"        # 부모 프로세스 (큐 연결)
-pip install -e ".[llm]"        # LLM 엔진 환경: OpenAI 호환 + Ollama
-pip install -e ".[vllm]"       # vLLM 직접 실행 (리눅스 전용)
-pip install -e ".[jeff]"       # Jeff 엔진 환경 (CUDA용 torch를 먼저 설치)
+pip install -e ".[sqs]"
 ```
 
-- Jeff와 vLLM은 torch 버전이 부딪칠 수 있어 **엔진별 가상 환경**을 쓴다. 엔진 환경의 python 경로는 node.yaml에 적는다.
+엔진 환경 (가진 엔진만, 각각 새 가상 환경을 만들고 활성화한 뒤 설치):
+
+```bash
+python -m venv .venv-llm     # LLM: OpenAI 호환 + Ollama
+pip install -e ".[llm]"
+
+python -m venv .venv-vllm    # vLLM 직접 실행 (리눅스 전용)
+pip install -e ".[vllm]"
+
+python -m venv .venv-jeff    # Jeff (CUDA용 torch를 먼저 설치)
+pip install -e ".[jeff]"
+```
+
+- 엔진 환경의 python 경로(예: `.venv-jeff/bin/python`)는 node.yaml에 적는다.
 - CUDA용 torch: https://pytorch.org 에서 자기 CUDA 버전에 맞는 명령으로 먼저 설치한다.
 
 ## 설정

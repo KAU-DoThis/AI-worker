@@ -1,0 +1,82 @@
+# 워커 메시지 형식 v1 (잠정)
+
+AI 서버 ↔ 워커 큐 메시지. **승현 형식이 확정되기 전까지의 잠정안이다.** 바뀌면 `ai_worker/schemas/v1.py`를 고친다.
+구현과 검사: `ai_worker/schemas/v1.py`, `tests/unit/test_v1_codec.py`.
+
+## 공통 (요청)
+
+| 칸 | 필수 | 값 |
+|---|---|---|
+| `v` | O | `1` |
+| `task` | O | `"jeff"` 또는 `"llm"`. 받은 큐 종류와 다르면 형식 오류 |
+| `request_id` | O | 영문·숫자·`. _ : -`, 1~128자. 결과에 그대로 붙는다 |
+| `model` | O | 노드가 준비한 모델의 등록 이름. 영문·숫자·`. _ : / -`, 1~128자 |
+| `expires_at` | O | UTC epoch 초, 0보다 큰 유한한 숫자. 받을 때 이미 지났으면 추론 없이 버린다 |
+| `payload` | O | 종류별 (아래) |
+
+- `reply_to`는 받아도 무시한다. 결과는 노드 설정의 공용 결과 큐 하나로만 간다.
+- 메시지 크기 상한(기본 256KB), 중복 키, `NaN`·`Infinity`, 너무 깊은 중첩은 형식 오류다.
+
+## Jeff 요청 `payload`
+
+```json
+{"input": {"merchant_or_payee": "명동칼국수", "amount": 9000, "direction": "OUT", "occurred_at": "2026-11-18T12:30"},
+ "choices": [{"id": "slm", "text": "…"}, {"id": "ask", "text": "…"}],
+ "instructions": "…",
+ "options": {}}
+```
+
+| 칸 | 필수 | 값 |
+|---|---|---|
+| `input` | O | 판단할 상태 (비어 있지 않은 객체). 워커는 그대로 Jeff에 넘긴다 |
+| `choices` | O | 순서 있는 목록. `id`는 영문·숫자·`. _ : -` 1~64자, 중복 없음. `text`는 문자열 또는 생략 |
+| `instructions` | - | 지시문. 학습 때 문장을 그대로 쓴다 (문장 원본은 재혁이 준다) |
+| `options` | - | 객체. 거르지 않고 넘긴다 |
+
+시연까지 선택지는 `slm`·`ask`, 문턱 0.2 적용과 다음 호출 결정은 AI 서버가 한다.
+실제 Jeff 입력 형식은 4단계에서 확인한 뒤 확정한다.
+
+## LLM 요청 `payload`
+
+```json
+{"messages": [{"role": "system", "content": "…"}, {"role": "user", "content": "…"}],
+ "options": {"temperature": 0.2, "max_tokens": 512, "tools": […]}}
+```
+
+| 칸 | 필수 | 값 |
+|---|---|---|
+| `messages` | O | OpenAI 모양 목록. 각 항목에 `role` 문자열. 그 밖의 칸은 그대로 보존 |
+| `options` | - | 객체. temperature·tools 등 전부 거르지 않고 엔진에 넘긴다. 엔진이 거절하면 `BACKEND_ERROR` |
+
+## 결과 (공용 결과 큐)
+
+성공:
+```json
+{"v": 1, "request_id": "r-1", "ok": true, "node_id": "jh-pc", "model": "jeff-fintris",
+ "result": {"probabilities": {"slm": 0.83, "ask": 0.17}},
+ "error": null, "retryable": false, "expires_at": 1763380000.0}
+```
+LLM 성공이면 `result`는 엔진 응답 그대로다 (`tool_calls` 포함).
+
+실패:
+```json
+{"v": 1, "request_id": "r-1", "ok": false, "node_id": "jh-pc", "model": null,
+ "result": null, "error": {"code": "BAD_REQUEST"}, "retryable": false}
+```
+- `model`·`expires_at`은 확보한 경우에만 들어간다 (형식 오류면 없을 수 있음).
+- `request_id`를 못 읽은 형식 오류는 결과를 보내지 않는다 (받을 곳이 없음).
+
+| 오류 코드 | 재시도 가능 | 뜻 |
+|---|---|---|
+| `BACKEND_UNAVAILABLE` | O | 엔진 꺼짐·종료·연결 끊김·GPU 메모리 부족 |
+| `TIMEOUT` | O | 처리 중 기한 소진 |
+| `MODEL_NOT_SERVED` | X | 이 노드에 없는 모델 |
+| `BAD_REQUEST` | X | 형식 오류 |
+| `BACKEND_ERROR` | X | 엔진이 거절한 옵션 등 |
+
+재시도할지는 AI 서버가 정한다. 워커는 스스로 재시도하지 않는다.
+
+## 승현과 맞출 것
+- 칸 이름·위치 (`v`, `model` 위치 등), `request_id`·모델 이름 글자 범위와 길이
+- 큐별 모델 목록, 요청·응답 크기 상한 (긴 LLM 응답·tools 정의)
+- 기한의 시계 오차 허용치
