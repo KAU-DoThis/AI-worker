@@ -1,1 +1,69 @@
-"""요청 하나 실행: 모델 찾기 → engine_state 호출 허가 → 엔진 호출 → 결과·오류 변환, 기한 적용. (3·6단계)"""
+"""요청 하나 실행: 모델 찾기 → 모델 슬롯 → engine_state 호출 허가 → 엔진 호출 → 결과·오류 변환. 기한 적용. (6단계)
+
+- 기한(deadline)은 부모 단조 시계의 절대 시각. 슬롯 대기·IPC·추론이 모두 그 안에 든다 (원칙 11).
+- 모델 슬롯을 짧게 기다려도 못 잡으면 RELEASE를 돌려준다 → lane이 메시지를 되돌린다 (7.2-3). 판단이 아니라 '지금 자리가 없다'는 사실.
+- 기한 초과에 중단을 확인 못 했으면(stopped=False) 슬롯 반납보다 먼저 그 세대를 차단한다 (7.3).
+- 실패도 결과다. 코드만 싣고 엔진 오류 문구는 버린다 (원칙 12·17). 워커는 재시도하지 않는다.
+"""
+from __future__ import annotations
+
+import time
+from enum import Enum
+
+from ai_worker.core.models.registry import Registry
+from ai_worker.exceptions import InferenceTimeout, WorkerError
+from ai_worker.observability.logs import record
+from ai_worker.schemas.errors import ErrorCode
+from ai_worker.schemas.internal import Failure, InferenceRequest, InferenceResult, Success
+
+
+class Outcome(Enum):
+    RELEASE = "release"  # 모델 슬롯을 못 잡음: 처리하지 않고 되돌림
+
+
+class Executor:
+    def __init__(self, registry: Registry, *, node_id: str, model_slot_wait_s: float) -> None:
+        self._registry = registry
+        self._node_id = node_id
+        self._slot_wait = model_slot_wait_s
+
+    def _fail(self, request: InferenceRequest, code: ErrorCode) -> Failure:
+        return Failure(request.meta.request_id, self._node_id, code, request.model, request.meta.expires_at)
+
+    async def run(self, request: InferenceRequest, deadline: float) -> InferenceResult | Outcome:
+        try:
+            entry = self._registry.get(request.model, request.kind)
+        except WorkerError as error:
+            return self._fail(request, _code(error))
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return self._fail(request, ErrorCode.TIMEOUT)
+        if not await entry.slots.acquire(min(self._slot_wait, left)):
+            return Outcome.RELEASE
+        generation = 0
+        t0 = time.monotonic()
+        try:
+            try:
+                generation = entry.state.permit()  # 확인과 허가가 한 판정 (await 없음)
+                output = await entry.handle.invoke(generation, request, deadline=deadline)
+            except InferenceTimeout as error:
+                if not error.stopped and entry.state.block(generation):
+                    record("engine_blocked", model=entry.name, generation=generation, reason="timeout_not_stopped")
+                return self._fail(request, ErrorCode.TIMEOUT)
+            except WorkerError as error:
+                return self._fail(request, _code(error))
+            except Exception as error:  # 계약 밖의 예외 = 워커 버그. 결과는 돌려준다
+                record("executor_unexpected", model=entry.name, reason=type(error).__name__)
+                return self._fail(request, ErrorCode.BACKEND_ERROR)
+            return Success(request.meta.request_id, self._node_id, request.model, output, request.meta.expires_at)
+        finally:
+            entry.slots.release()  # 차단(위)이 먼저, 반납이 나중 (7.3)
+            record("inference", request_id=request.meta.request_id, model=request.model, generation=generation,
+                   ms=round((time.monotonic() - t0) * 1000))
+
+
+def _code(error: WorkerError) -> ErrorCode:
+    try:
+        return ErrorCode(error.code)
+    except ValueError:  # 코드 없는 WorkerError = 워커 버그
+        return ErrorCode.BACKEND_ERROR
