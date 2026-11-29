@@ -55,7 +55,7 @@
 5. 요청에 포함된 모델과 추론 옵션을 쓴다. 옵션은 거르지 않고 엔진에 넘긴다.
 6. 서비스 로직과 독립적으로 추론한다. 결과는 가공 없이 돌려준다 (LLM은 엔진 응답 그대로, tool_calls 포함).
 7. 노드 단위로 수평 확장한다.
-8. 들어오는 포트가 없다. 노드는 꺼내 가기만 하고, 키는 자기 큐 권한만 가진다.
+8. 들어오는 포트가 없다. 노드는 꺼내 가기만 하고, 키는 자기 큐 권한만 가진다. (엔진 라이브러리가 프로세스끼리 통신하려고 여는 대기 포트는 루프백에만 묶어서, 바깥에서 들어올 수 없게 한다 — D46)
 9. 당겨 가기 기반이다. 처리할 수 있는 만큼만 꺼낸다.
 10. 같은 요청이 두 번 처리돼도 안전하다. 결과를 보낸 뒤에만 삭제한다. 예외는 두 가지뿐이다: ① request_id를 확보할 수 없는 **확인된 형식 오류**(7.6) ② **받을 때 이미 기한이 지난 요청**(7.7, 추론 없이 삭제 — 기다리는 쪽이 이미 포기함). 처리 중에 기한을 넘긴 호출은 예외가 아니다: `TIMEOUT`을 발행한 뒤 삭제한다(7.3).
 11. 기한을 지킨다. 지난 요청은 추론하지 않고, 슬롯 대기·IPC 전송·추론 시간이 모두 한 요청의 기한 안에 든다.
@@ -120,14 +120,14 @@ AI-Worker/
 │   │       └── gpu.py              GPU 예산 계산·(5단계) OOM 대응 결정
 │   ├── host/                       자식 프로세스 다루기 (contracts.engine·resources 구현)
 │   │   ├── ipc.py                  메시지 틀, 호출 ID, 연결 세대, 버전 확인
-│   │   ├── launcher.py             엔진별 Python으로 자식 실행, EngineHandle 구현. 세대 관리, 자식 종료 시 그 세대의 대기 호출을 한 번만 실패 처리하고 등록된 종료 알림 호출
+│   │   ├── launcher.py             엔진별 Python으로 자식 실행, EngineHandle 구현. 세대 관리, 자식 종료 시 그 세대의 대기 호출을 한 번만 실패 처리하고 등록된 종료 알림 호출. 리눅스는 자식을 프로세스 그룹으로 띄워 손자까지 끝냄 (D43)
 │   │   ├── proxy.py                메인 쪽: JeffEngine/LlmEngine 모양으로 자식에 전달, 대기 호출 관리, 늦은 응답 버림
 │   │   ├── child_main.py           자식 입구: 로그 설정 → 어댑터 조립·로드 → 준비 알림 → 요청 처리
 │   │   └── gpu_probe.py            GpuProbe 구현 (nvidia-smi 고정 인자·셸 없음, 부모에서 실행)
 │   ├── inference/                  엔진 구현 (자식 프로세스 안에서만 import)
 │   │   ├── jeff/local.py
 │   │   └── llm/
-│   │       ├── vllm_backend.py
+│   │       ├── vllm_backend.py     **본체: 자식 안에서 vLLM으로 직접 추론** (포트 없음, OpenAIServingChat 프로세스 안 호출, 버전 고정 D44, 멈춤 확인 D45, gloo 루프백 D46)
 │   │       ├── ollama_backend.py   개발·시험용만 (D41)
 │   │       ├── openai_backend.py   워커 밖 원격 모델용 (학교 Qwen·큰 외부). 본체 아님
 │   │       └── http_json.py        두 원격 백엔드 공용 HTTP: 리다이렉트·압축·프록시 거절, 응답 크기 상한, 오류 본문 안 읽음 (D39)
@@ -203,7 +203,7 @@ sqs    = ["boto3"]
 jeff   = ["torch", "transformers"]   # Jeff(git)는 4단계에서 검증한 전체 커밋 해시로 고정해 추가
 openai = ["httpx"]   # 원격 모델용 HTTP 클라이언트 (D39)
 ollama = ["httpx"]   # 개발·시험용 (D39·D41)
-vllm   = ["vllm; sys_platform == 'linux'"]
+vllm   = ["vllm==0.34.0; sys_platform == 'linux'"]   # 내부 API를 쓰므로 버전 고정 (D44)
 llm    = ["ai-worker[openai,ollama]"]
 all    = ["ai-worker[sqs,jeff,llm,vllm]"]
 ```

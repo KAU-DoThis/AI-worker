@@ -24,8 +24,13 @@ from ai_worker.schemas.errors import ErrorCode
 from ai_worker.schemas.internal import Choice, JeffScore, LlmResponse
 
 
-def build_engine(backend: str, settings: Mapping[str, Any]) -> tuple[str, Any]:
+def build_engine(backend: str, settings: Mapping[str, Any], served: str) -> tuple[str, Any]:
     """조립 표: 백엔드 이름 → (method, 엔진). 표에 없는 이름은 거절. import는 고른 것만 한다."""
+    if backend == "llm.vllm":  # 본체: 자식 안에서 직접 추론 (원문 17행)
+        from ai_worker.inference.llm.vllm_backend import VllmBackend
+        return "generate", VllmBackend(model=settings["model"], served_name=served,
+                                       engine_args=list(settings.get("engine_args", [])),
+                                       allow_media=settings.get("allow_media", False) is True)
     if backend == "llm.openai":
         from ai_worker.inference.llm.openai_backend import OpenAiBackend
         return "generate", OpenAiBackend(base_url=settings["base_url"], api_key=settings.get("api_key"))
@@ -69,8 +74,9 @@ class Child:
         if not isinstance(name, str) or not isinstance(backend, str) or not isinstance(settings, dict):
             await self.send({"t": "fatal", "code": "bad_spec"})
             return False
+        served = str(settings.get("served_name") or name)
         try:
-            self._method, self._engine = build_engine(backend, settings)
+            self._method, self._engine = build_engine(backend, settings, served)
             load = getattr(self._engine, "load", None)
             if load is not None:
                 await load()
@@ -84,7 +90,7 @@ class Child:
             await self.send({"t": "fatal", "code": "load_failed"})
             return False
         self._name = name
-        self._served = str(settings.get("served_name") or name)
+        self._served = served
         await self.send({"t": "ready", "ipc": ipc.IPC_VERSION, "cancel_stops_work": self._cancel_stops_work})
         return True
 
@@ -191,6 +197,12 @@ class Child:
         await asyncio.gather(*self._tasks.values(), return_exceptions=True)
         while self._sends:  # 취소 처리 중 새 답 보내기가 생길 수 있어 빌 때까지
             await asyncio.gather(*list(self._sends), return_exceptions=True)
+        close = getattr(self._engine, "close", None)  # 엔진 정리 (vLLM: 엔진 코어 손자를 정상 종료)
+        if close is not None:
+            try:
+                await close()
+            except Exception:
+                pass  # 남은 손자는 부모의 프로세스 그룹 종료가 끝낸다 (D43)
 
 
 class _Code(WorkerError):

@@ -285,3 +285,41 @@ def test_http_backends_declare_cancel_does_not_stop_remote():
     from ai_worker.inference.llm.ollama_backend import OllamaBackend
     from ai_worker.inference.llm.openai_backend import OpenAiBackend
     assert OpenAiBackend.cancel_stops_work is False and OllamaBackend.cancel_stops_work is False
+
+
+def _gone(pid):
+    import os
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="프로세스 그룹은 리눅스 (D43)")
+@pytest.mark.parametrize("how", ["crash", "clean-stop"])
+def test_grandchild_dies_with_its_generation(how):
+    """vLLM처럼 손자(엔진 코어)를 띄우는 엔진: 자식이 죽든 정상 종료하든 손자까지 끝난 뒤에야 '종료' (D43).
+    실측: 자식만 SIGKILL하면 vLLM 엔진 코어가 GPU를 쥔 채 30초 넘게 살아 있었다."""
+    import os
+    import signal
+
+    async def scenario():
+        h = handle({"spawn_grandchild": True})
+        g, notices = await started(h)
+        out = await h.invoke(g, llm_request(), deadline=soon())
+        gpid = out.response["grandchild_pid"]
+        assert not _gone(gpid)
+        if how == "crash":
+            os.kill(h._conn.process.pid, signal.SIGKILL)      # 자식만 갑자기 죽음
+            for _ in range(200):
+                if notices:
+                    break
+                await asyncio.sleep(0.05)
+        else:
+            await h.stop(g, deadline=soon())                  # 자식은 정상 종료, 손자는 남으려 함
+        return gpid, notices, h._conn.process.returncode
+
+    gpid, notices, code = run(scenario())
+    assert len(notices) == 1 and code is not None
+    assert _gone(gpid)                                        # 알림이 났을 땐 손자도 없다
