@@ -31,6 +31,9 @@ def build_engine(backend: str, settings: Mapping[str, Any], served: str) -> tupl
         return "generate", VllmBackend(model=settings["model"], served_name=served,
                                        engine_args=list(settings.get("engine_args", [])),
                                        allow_media=settings.get("allow_media", False) is True)
+    if backend == "jeff.local":  # 본체: 자식 안에서 Jeff 직접 추론 (원문 17·33행)
+        from ai_worker.inference.jeff.local import JeffLocal
+        return "score", JeffLocal(base=settings["base"], adapter=settings.get("adapter"))
     if backend == "llm.openai":
         from ai_worker.inference.llm.openai_backend import OpenAiBackend
         return "generate", OpenAiBackend(base_url=settings["base_url"], api_key=settings.get("api_key"))
