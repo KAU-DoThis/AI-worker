@@ -50,6 +50,9 @@ def test_parse_ok_and_settings_pass_through():
     ({"result_queue__url": "https://sqs/llm"}, "same_as_request_queue"),
     ({"models__0__max_concurrency": 0}, "max_concurrency"),
     ({"node__id": "bad id!"}, "node.id"),
+    ({"node__id": "node/1"}, "node.id"),
+    ({"models__0__load_timeout_s": float("inf")}, "load_timeout_s"),
+    ({"models__0__load_timeout_s": float("nan")}, "load_timeout_s"),
 ])
 def test_parse_rejects(changes, where):
     with pytest.raises(ConfigError) as info:
@@ -79,3 +82,10 @@ def test_env_file_ignores_junk(tmp_path):
     p = tmp_path / ".env"
     p.write_text("\nnoequals\nA = 1\nB=\"x=y\"\n", encoding="utf-8")
     assert read_env_file(p) == {"A": "1", "B": "x=y"}
+
+
+@pytest.mark.parametrize("key, value", [("shutdown_grace_s", float("inf")), ("model_slot_wait_s", float("nan")),
+                                        ("visibility_s", 10**9)])
+def test_timing_must_be_finite_and_bounded(key, value):
+    with pytest.raises(ConfigError):
+        parse({**cfg(), "timing": {key: value}})

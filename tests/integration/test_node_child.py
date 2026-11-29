@@ -48,7 +48,7 @@ def build(cfg):
     lanes = [Lane(q, source=sources[q.name], sink=sink, codec=V1Codec(q.task), executor=executor,
                   engines=[registry.get(m, q.task).state for m in q.models], node_id=cfg.node_id,
                   visibility_s=cfg.visibility_s, clock=lambda: NOW) for q in cfg.queues]
-    node = WorkerNode(node_id=cfg.node_id, supervisor=Supervisor(registry), lanes=lanes, shutdown_grace_s=5)
+    node = WorkerNode(node_id=cfg.node_id, supervisor=Supervisor(registry), registry=registry, lanes=lanes, shutdown_grace_s=5)
     return node, registry, sources, sink
 
 

@@ -48,7 +48,7 @@ class Rig:
             self.lanes.append(Lane(queue, source=self.sources[task], sink=self.sink, codec=V1Codec(task),
                                    executor=executor, engines=[self.registry.get(model, task).state],
                                    node_id="n1", visibility_s=visibility_s, clock=lambda: NOW))
-        self.node = WorkerNode(node_id="n1", supervisor=self.supervisor, lanes=self.lanes, shutdown_grace_s=2.0)
+        self.node = WorkerNode(node_id="n1", supervisor=self.supervisor, registry=self.registry, lanes=self.lanes, shutdown_grace_s=2.0)
         self.ready = ready
 
     def state(self, model, task):
@@ -262,17 +262,79 @@ def test_engine_crash_marks_stopped_and_lane_pauses():
     assert rig.sources["llm"].received_count == {}  # 죽은 엔진의 큐는 받지 않는다
 
 
-def test_start_failure_stops_node_before_receiving():
+def test_one_engine_start_failure_does_not_block_other_queue():
+    """Jeff 시작이 실패해도 LLM 큐는 돈다. Jeff 큐는 받지 않는다 (7.1, Codex 12-3)."""
     async def go():
         rig = Rig()
         rig.jeff.ready_fails = True
         put(rig.sources["llm"], llm_msg())
+        put(rig.sources["jeff"], jeff_msg())
+        await rig.run_until(lambda: rig.sink.sent)
+        return rig
+
+    rig = run(go())
+    assert [r["request_id"] for r in rig.results()] == ["r-2"]
+    assert rig.sources["jeff"].received_count == {}
+
+
+def test_all_engines_failing_stops_node_before_receiving():
+    async def go():
+        rig = Rig()
+        rig.jeff.ready_fails = True
+        rig.llm.ready_fails = True
+        put(rig.sources["llm"], llm_msg())
         with pytest.raises(StartFailed):
-            await rig.node.run()
+            await asyncio.wait_for(rig.node.run(), 5)
         return rig
 
     rig = run(go())
     assert rig.sources["llm"].received_count == {}
+
+
+def test_stop_signal_during_engine_start_does_not_wait_for_ready():
+    """시작 중 종료 신호: 로드 기한(여기선 60초)까지 기다리지 않는다 (Codex 12-6)."""
+    async def go():
+        rig = Rig()
+        rig.llm.ready_delay_s = 4.0  # 기한 5초 안 → 준비 대기가 4초 걸리는 엔진
+        task = asyncio.create_task(rig.node.run())
+        await asyncio.sleep(0.1)
+        loop = asyncio.get_running_loop()
+        t0 = loop.time()
+        rig.node.stopping.set()
+        await asyncio.wait_for(task, 5)
+        return loop.time() - t0
+
+    assert run(go()) < 1.0
+
+
+def test_change_between_check_and_wait_is_not_missed():
+    """확인한 뒤 대기를 걸기 전에 준비가 되어도 lane이 멈추지 않는다 (Codex 12-2)."""
+    async def go():
+        s = EngineState("m")
+        s.starting(1)
+        signal = s.change_signal()  # lane이 확인 전에 잡는 신호
+        s.ready(1)                  # 그 사이 변화
+        await asyncio.wait_for(signal.wait(), 0.5)
+        return True
+    assert run(go())
+
+
+def test_outside_cancel_blocks_engine_before_slot_release():
+    """종료 중 바깥 취소: 엔진이 멈췄는지 모르므로 반납 전에 차단 (Codex 12-1)."""
+    async def go():
+        rig = Rig(llm_delay=60)
+        executor = Executor(rig.registry, node_id="n1", model_slot_wait_s=0.05)
+        await rig.supervisor.start_all()
+        from ai_worker.schemas.v1 import V1Codec as C
+        req = C("llm").decode(json.dumps(llm_msg()))
+        task = asyncio.create_task(executor.run(req, deadline=asyncio.get_running_loop().time() + 1e6))
+        await until(lambda: rig.llm.invoked)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        entry = rig.registry.get("Qwen/Qwen3-8B", "llm")
+        return entry.state.state, entry.slots.used
+    state, used = run(go())
+    assert state is State.BLOCKED and used == 0
 
 
 def test_shutdown_finishes_in_flight_and_leaves_unfinished():
@@ -327,3 +389,69 @@ def test_slots_take_and_release():
         with pytest.raises(RuntimeError):
             slots.release(3)
     run(go())
+
+
+def test_lane_crash_during_engine_start_stops_node_quickly():
+    """시작 중 lane이 죽으면 다른 엔진의 로드를 기다리지 않고 노드를 멈춘다 (13-A1)."""
+    async def go():
+        rig = Rig()
+        rig.jeff.ready_delay_s = 4.0
+
+        def boom(n):  # 받기 오류(잡아서 다시 시도함)가 아니라 lane 자체의 버그
+            raise RuntimeError("bug")
+        rig.lanes[0]._slots.take_up_to = boom
+        loop = asyncio.get_running_loop()
+        t0 = loop.time()
+        await asyncio.wait_for(rig.node.run(), 5)
+        return loop.time() - t0
+
+    assert run(go()) < 2.0
+
+
+def test_run_cancelled_during_start_cleans_up():
+    """run 자체가 취소돼도 시작 작업을 회수하고 엔진을 정리한다 (13-A2)."""
+    async def go():
+        rig = Rig()
+        rig.llm.ready_delay_s = 4.0
+        task = asyncio.create_task(rig.node.run())
+        await asyncio.sleep(0.1)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await asyncio.sleep(0.1)
+        return rig
+
+    rig = run(go())
+    assert all(e.state.state is State.STOPPED for e in rig.registry)
+
+
+def test_slot_wait_past_deadline_answers_timeout_not_release():
+    """슬롯을 기다리다 기한이 지나면 되돌리지 않고 TIMEOUT으로 답한다 (Codex 14-1)."""
+    async def go():
+        rig = Rig(llm_delay=1.0, llm_slots=1)
+        rig.lanes[0]._executor._slot_wait = 5.0
+        put(rig.sources["llm"], llm_msg(request_id="a"))
+        task = asyncio.create_task(rig.node.run())
+        await until(lambda: rig.llm.invoked)  # a가 슬롯을 먼저 잡은 뒤에 b를 넣는다 (순서 고정)
+        put(rig.sources["llm"], llm_msg(request_id="b", expires_at=NOW + 0.3))
+        await until(lambda: len(rig.sink.sent) == 2)
+        rig.node.stopping.set()
+        await asyncio.wait_for(task, 5)
+        return rig
+
+    rig = run(go())
+    by_id = {r["request_id"]: r for r in rig.results()}
+    assert by_id["b"]["error"] == {"code": "TIMEOUT"} and rig.sources["llm"].released == []
+
+
+def test_queue_only_runs_its_promised_models():
+    """같은 노드에 있어도 큐가 약속하지 않은 모델은 실행하지 않는다 (Codex 14-3)."""
+    async def go():
+        rig = Rig()
+        rig.lanes[0].queue = QueueConfig("llm", "llm", "url-llm", ("other-model",), 4)
+        put(rig.sources["llm"], llm_msg())
+        await rig.run_until(lambda: rig.sink.sent)
+        return rig
+
+    rig = run(go())
+    (result,) = rig.results()
+    assert result["error"] == {"code": "MODEL_NOT_SERVED"} and not rig.llm.invoked

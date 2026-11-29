@@ -7,7 +7,9 @@
 """
 from __future__ import annotations
 
+import asyncio
 import time
+from collections.abc import Collection
 from enum import Enum
 
 from ai_worker.core.models.registry import Registry
@@ -30,7 +32,11 @@ class Executor:
     def _fail(self, request: InferenceRequest, code: ErrorCode) -> Failure:
         return Failure(request.meta.request_id, self._node_id, code, request.model, request.meta.expires_at)
 
-    async def run(self, request: InferenceRequest, deadline: float) -> InferenceResult | Outcome:
+    async def run(self, request: InferenceRequest, deadline: float,
+                  allowed: Collection[str] | None = None) -> InferenceResult | Outcome:
+        """allowed = 요청이 온 큐가 약속한 모델 목록. 그 밖의 모델은 같은 노드에 있어도 실행하지 않는다 (7.8, Codex 14-3)."""
+        if allowed is not None and request.model not in allowed:
+            return self._fail(request, ErrorCode.MODEL_NOT_SERVED)
         try:
             entry = self._registry.get(request.model, request.kind)
         except WorkerError as error:
@@ -38,7 +44,12 @@ class Executor:
         left = deadline - time.monotonic()
         if left <= 0:
             return self._fail(request, ErrorCode.TIMEOUT)
+        until_deadline = left <= self._slot_wait  # 슬롯 대기 상한보다 기한이 먼저 온다
         if not await entry.slots.acquire(min(self._slot_wait, left)):
+            # 기한까지 기다렸는데 못 잡음: 되돌리면 다음엔 결과 없이 지워진다 → TIMEOUT으로 답 (Codex 14-1).
+            # 시계를 다시 읽지 않는다: 윈도우 시계 단위(15ms) 때문에 기한 직전으로 읽혀 되돌리기로 빠질 수 있다
+            if until_deadline or deadline - time.monotonic() <= 0:
+                return self._fail(request, ErrorCode.TIMEOUT)
             return Outcome.RELEASE
         generation = 0
         t0 = time.monotonic()
@@ -46,6 +57,10 @@ class Executor:
             try:
                 generation = entry.state.permit()  # 확인과 허가가 한 판정 (await 없음)
                 output = await entry.handle.invoke(generation, request, deadline=deadline)
+            except asyncio.CancelledError:  # 종료 중 바깥 취소: 엔진이 멈췄는지 모르므로 반납 전에 그 세대를 차단 (7.3, Codex 12-1)
+                if generation and entry.state.block(generation):
+                    record("engine_blocked", model=entry.name, generation=generation, reason="cancelled")
+                raise
             except InferenceTimeout as error:
                 if not error.stopped and entry.state.block(generation):
                     record("engine_blocked", model=entry.name, generation=generation, reason="timeout_not_stopped")

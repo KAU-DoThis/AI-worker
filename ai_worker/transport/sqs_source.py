@@ -33,15 +33,16 @@ def make_client(region: str | None) -> Any:
 
 
 class SqsRequestSource:
-    def __init__(self, client: Any, queue_url: str) -> None:
+    def __init__(self, client: Any, queue_url: str, *, visibility_s: int) -> None:
         self._client = client
         self._url = queue_url
+        self._visibility_s = visibility_s  # 받을 때 직접 지정: 큐 기본값과 달라도 연장 주기와 맞는다 (Codex 12-4)
 
     async def receive(self, max_count: int) -> Sequence[ReceivedMessage]:
         count = max(1, min(max_count, MAX_RECEIVE))
         response = await asyncio.to_thread(
             self._client.receive_message, QueueUrl=self._url, MaxNumberOfMessages=count,
-            WaitTimeSeconds=LONG_POLL_S)
+            WaitTimeSeconds=LONG_POLL_S, VisibilityTimeout=self._visibility_s)
         return [ReceivedMessage(m["MessageId"], m["ReceiptHandle"], m["Body"]) for m in response.get("Messages", [])]
 
     async def delete(self, receipt: str) -> None:

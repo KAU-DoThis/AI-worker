@@ -66,9 +66,9 @@ class EngineState:
     async def wait_ready(self) -> None:
         await self._ready.wait()
 
-    async def wait_change(self) -> None:
-        """다음 상태 변화까지 기다린다."""
-        await self._changed.wait()
+    def change_signal(self) -> asyncio.Event:
+        """지금 상태 다음의 변화에 켜질 신호. **확인 전에 동기로 잡아 두고** 기다려야 변화를 놓치지 않는다 (Codex 12-2)."""
+        return self._changed
 
     def _set(self, state: State) -> None:
         self.state = state

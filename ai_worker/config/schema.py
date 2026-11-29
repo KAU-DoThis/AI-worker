@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -21,6 +22,7 @@ BACKEND_TASK = {
     "debug.echo": "llm",
 }
 _NAME_RE = re.compile(r"[A-Za-z0-9._:/-]{1,128}")  # v1 코덱의 모델 이름 규칙과 같다
+_NODE_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}")  # v1 결과 봉투의 node_id 규칙과 같다 ('/' 없음, Codex 14-2)
 _ENV_RE = re.compile(r"[A-Z_][A-Z0-9_]{0,63}")
 _MODEL_KEYS = {"name", "backend", "python", "max_concurrency", "api_key_env", "load_timeout_s", "gpu", "vram_gb"}
 
@@ -78,9 +80,10 @@ def _need(data: Mapping[str, Any], key: str, kind: type, where: str) -> Any:
     return value
 
 
-def _positive(value: Any, where: str, *, integer: bool = False) -> Any:
+def _positive(value: Any, where: str, *, integer: bool = False, most: float = 86400) -> Any:
+    """양수이고 유한하며 상한 이하 (YAML .nan·.inf 차단, Codex 12-5). 시간 기본 상한 = 하루."""
     ok_types = (int,) if integer else (int, float)
-    if isinstance(value, bool) or not isinstance(value, ok_types) or value <= 0:
+    if isinstance(value, bool) or not isinstance(value, ok_types) or not math.isfinite(value) or not 0 < value <= most:
         raise ConfigError(where)
     return value
 
@@ -90,7 +93,7 @@ def parse(data: Any) -> NodeConfig:
         raise ConfigError("root")
     node = _need(data, "node", dict, "root")
     node_id = _need(node, "id", str, "node")
-    if not _NAME_RE.fullmatch(node_id):
+    if not _NODE_ID_RE.fullmatch(node_id):
         raise ConfigError("node.id")
 
     models: list[ModelConfig] = []
@@ -113,9 +116,9 @@ def parse(data: Any) -> NodeConfig:
             raise ConfigError(f"{where}.api_key")  # 키 값은 설정 파일에 적지 않는다 (.env의 이름만)
         models.append(ModelConfig(
             name=name, backend=backend, python=python,
-            max_concurrency=_positive(raw.get("max_concurrency", 1), f"{where}.max_concurrency", integer=True),
+            max_concurrency=_positive(raw.get("max_concurrency", 1), f"{where}.max_concurrency", integer=True, most=1024),
             api_key_env=env,
-            load_timeout_s=_positive(raw.get("load_timeout_s", 300.0), f"{where}.load_timeout_s"),
+            load_timeout_s=_positive(raw.get("load_timeout_s", 300.0), f"{where}.load_timeout_s", most=3600),
             settings=settings,
         ))
     if not models:
@@ -146,7 +149,7 @@ def parse(data: Any) -> NodeConfig:
                 raise ConfigError(f"{where}.models.wrong_task")
         queues.append(QueueConfig(
             name=name, task=task, url=url, models=tuple(listed),
-            max_inflight=_positive(raw.get("max_inflight", 4), f"{where}.max_inflight", integer=True),
+            max_inflight=_positive(raw.get("max_inflight", 4), f"{where}.max_inflight", integer=True, most=1024),
         ))
     if not queues:
         raise ConfigError("queues")
@@ -164,12 +167,12 @@ def parse(data: Any) -> NodeConfig:
     timing = data.get("timing") or {}
     if not isinstance(timing, dict):
         raise ConfigError("timing")
-    visibility = _positive(timing.get("visibility_s", 60), "timing.visibility_s", integer=True)
+    visibility = _positive(timing.get("visibility_s", 60), "timing.visibility_s", integer=True, most=43200)
     if visibility < 6:
         raise ConfigError("timing.visibility_s")  # 연장 주기(1/3)가 너무 짧아진다
     return NodeConfig(
         node_id=node_id, queues=tuple(queues), result_queue_url=result_url, models=tuple(models),
         region=region, visibility_s=visibility,
-        model_slot_wait_s=_positive(timing.get("model_slot_wait_s", 1.0), "timing.model_slot_wait_s"),
-        shutdown_grace_s=_positive(timing.get("shutdown_grace_s", 30.0), "timing.shutdown_grace_s"),
+        model_slot_wait_s=_positive(timing.get("model_slot_wait_s", 1.0), "timing.model_slot_wait_s", most=60),
+        shutdown_grace_s=_positive(timing.get("shutdown_grace_s", 30.0), "timing.shutdown_grace_s", most=600),
     )

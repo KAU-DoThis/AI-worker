@@ -48,10 +48,10 @@ def build_node(config: NodeConfig, registry: Registry, client) -> WorkerNode:
     lanes = []
     for queue in config.queues:
         engines = [registry.get(name, queue.task).state for name in queue.models]
-        lanes.append(Lane(queue, source=SqsRequestSource(client, queue.url), sink=sink, codec=V1Codec(queue.task),
+        lanes.append(Lane(queue, source=SqsRequestSource(client, queue.url, visibility_s=config.visibility_s), sink=sink, codec=V1Codec(queue.task),
                           executor=executor, engines=engines, node_id=config.node_id,
                           visibility_s=config.visibility_s))
-    return WorkerNode(node_id=config.node_id, supervisor=Supervisor(registry), lanes=lanes,
+    return WorkerNode(node_id=config.node_id, supervisor=Supervisor(registry), registry=registry, lanes=lanes,
                       shutdown_grace_s=config.shutdown_grace_s)
 
 

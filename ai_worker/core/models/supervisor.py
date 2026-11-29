@@ -34,12 +34,11 @@ class Supervisor:
                    exit_code=notice.exit_code, state=was.value)
         return callback
 
-    async def start_all(self) -> None:
-        """모든 엔진을 함께 시작하고 전부 준비될 때까지 기다린다 (원칙 14). 하나라도 실패하면 StartFailed."""
+    async def start_all(self) -> list[str]:
+        """모든 엔진을 함께 시작하고 끝날 때까지 기다린다. 준비 실패한 모델 이름 목록을 돌려준다.
+        한 엔진의 실패가 다른 엔진을 막지 않는다: 실패한 엔진의 큐만 받지 않는다 (7.1, Codex 12-3)."""
         results = await asyncio.gather(*(self._start(e) for e in self._registry), return_exceptions=True)
-        failed = [e.name for e, r in zip(self._registry, results) if r is not None]
-        if failed:
-            raise StartFailed(",".join(failed))
+        return [e.name for e, r in zip(self._registry, results) if r is not None]
 
     async def _start(self, entry: ModelEntry) -> None:
         t0 = time.monotonic()

@@ -91,8 +91,11 @@ class Lane:
         return len(pending)
 
     async def _all_ready(self) -> None:
-        while not all(e.is_ready for e in self._engines):
-            waiting = [asyncio.ensure_future(e.wait_change()) for e in self._engines]
+        while True:
+            signals = [e.change_signal() for e in self._engines]  # 확인보다 먼저 잡는다: 그 사이 변화도 신호에 남는다
+            if all(e.is_ready for e in self._engines):
+                return
+            waiting = [asyncio.ensure_future(s.wait()) for s in signals]
             try:
                 await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
             finally:
@@ -144,7 +147,7 @@ class Lane:
             await self._delete(message)
             return
         deadline = time.monotonic() + left
-        outcome = await self._executor.run(decoded, deadline)
+        outcome = await self._executor.run(decoded, deadline, allowed=self.queue.models)
         if outcome is Outcome.RELEASE:
             record("model_busy_released", queue=self.queue.name, request_id=decoded.meta.request_id)
             await self._release(message)
@@ -177,7 +180,8 @@ class Lane:
             record("release_failed", queue=self.queue.name, reason=type(error).__name__)
 
     async def _keep_hidden(self, message: ReceivedMessage) -> None:
-        """숨김 시간의 1/3마다 숨김을 다시 visibility_s로 늘린다 (7.5)."""
+        """숨김 시간의 1/3마다 숨김을 다시 visibility_s로 늘린다 (7.5). 한 번 실패해도 다음 주기에 다시 한다:
+        남은 숨김이 2/3 있으므로 일시 오류 한두 번은 메시지가 다시 보이기 전에 회복된다 (Codex 12-4)."""
         period = self._visibility_s / 3
         while True:
             await asyncio.sleep(period)
@@ -185,4 +189,3 @@ class Lane:
                 await self._source.change_visibility(message.receipt, self._visibility_s)
             except Exception as error:
                 record("extend_failed", queue=self.queue.name, reason=type(error).__name__)
-                return
