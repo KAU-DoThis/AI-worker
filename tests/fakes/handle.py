@@ -27,6 +27,9 @@ class FakeEngineHandle:
     ready_delay_s: float = 0.0
     stops_on_timeout: bool = True   # 기한 초과 때 자식 작업 중단을 확인했다고 볼지
     ready_fails: bool = False
+    start_fails: bool = False       # start()가 자식을 만들기 전에 예외 (실행 파일 없음 등)
+    start_delay_s: float = 0.0      # start() 안에서 기다리는 시간 (옛 세대 종료 확인이 오래 걸리는 경우 흉내)
+    start_delay_after_spawn: bool = False  # True면 새 세대를 만든 뒤에 기다린다 (만든 자식이 버려질 수 있는 구간)
     generation: int = 0
     invoked: list[tuple[int, InferenceRequest]] = field(default_factory=list)
     _callbacks: list[Callable[[ExitNotice], None]] = field(default_factory=list)
@@ -38,11 +41,22 @@ class FakeEngineHandle:
         return event is not None and not event.is_set()
 
     async def start(self) -> int:
+        if self.start_fails:
+            raise OSError("spawn_failed")
+        if self.start_delay_s and not self.start_delay_after_spawn:
+            await asyncio.sleep(self.start_delay_s)
         if self.generation in self._dead:
             self._exit(self.generation, 0)  # 기존 자식 종료 확인 후 다음 세대
         self.generation += 1
         self._dead[self.generation] = asyncio.Event()
-        return self.generation
+        generation = self.generation
+        if self.start_delay_s and self.start_delay_after_spawn:
+            try:
+                await asyncio.sleep(self.start_delay_s)
+            except asyncio.CancelledError:  # 약속: 취소되면 만든 자식을 남기지 않는다 (launcher와 같게)
+                self._exit(generation, -9)
+                raise
+        return generation
 
     async def wait_ready(self, generation: int, *, deadline: float) -> None:
         if not self.alive(generation) or self.ready_fails:

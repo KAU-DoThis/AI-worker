@@ -323,3 +323,61 @@ def test_grandchild_dies_with_its_generation(how):
     gpid, notices, code = run(scenario())
     assert len(notices) == 1 and code is not None
     assert _gone(gpid)                                        # 알림이 났을 땐 손자도 없다
+
+
+def test_cancelled_start_leaves_no_child(monkeypatch):
+    """start()가 자식을 만든 뒤 취소되면 그 자식을 죽인다 (세대를 받은 쪽이 없어 아무도 못 끄므로, Codex 15-2)."""
+    from ai_worker.host import proxy
+
+    original = proxy.Connection.send
+
+    async def slow_hello(self, message, deadline):
+        if message.get("t") == "hello":
+            await asyncio.sleep(30)
+        return await original(self, message, deadline)
+
+    monkeypatch.setattr(proxy.Connection, "send", slow_hello)
+
+    async def scenario():
+        h = handle()
+        notices: list[ExitNotice] = []
+        h.on_exit(notices.append)
+        task = asyncio.create_task(h.start())
+        await asyncio.sleep(0.5)  # 자식은 만들어졌고 hello에서 막힘
+        assert h.generation == 1 and h._conn is not None
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        code = await asyncio.wait_for(h._conn.process.wait(), timeout=10)
+        await asyncio.sleep(0.2)
+        return code, notices
+
+    code, notices = run(scenario())
+    assert code is not None and [n.generation for n in notices] == [1]
+
+
+def test_stop_of_stuck_child_ends_within_one_deadline(monkeypatch):
+    """종료 요청에 안 답하는 자식: 정상 종료는 '기한 - kill_confirm_s'까지, 강제 종료 확인까지 기한 하나 안에 (Codex 15재-2)."""
+    from ai_worker.host import proxy
+
+    original = proxy.Connection.send
+
+    async def drop_shutdown(self, message, deadline):
+        if message.get("t") == "shutdown":
+            return None  # 종료 요청이 안 닿은 것처럼
+        return await original(self, message, deadline)
+
+    monkeypatch.setattr(proxy.Connection, "send", drop_shutdown)
+
+    async def scenario():
+        h = ChildEngineHandle(python=sys.executable, kill_confirm_s=1.0,
+                              spec={"name": "echo", "backend": "debug.echo", "settings": {}})
+        g, notices = await started(h)
+        h._conn.process.stdin = None  # stdin도 닫히지 않음 (멈춘 자식 흉내)
+        t0 = time.monotonic()
+        await h.stop(g, deadline=t0 + 2.0)
+        return time.monotonic() - t0, h._conn.process.returncode, notices
+
+    took, code, notices = run(scenario())
+    assert 0.9 <= took < 2.0  # 정상 종료 1초 기다린 뒤 강제 종료, 2초 기한 안
+    assert code is not None and code != 0 and [n.generation for n in notices] == [1]

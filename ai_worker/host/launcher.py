@@ -133,9 +133,11 @@ def child_env(base: Mapping[str, str], extra: Mapping[str, str] | None = None) -
 
 class ChildEngineHandle:
     def __init__(self, *, python: str, spec: Mapping[str, Any], cancel_grace_s: float = 2.0,
-                 forward_stderr: bool = False, extra_env: Mapping[str, str] | None = None) -> None:
+                 forward_stderr: bool = False, extra_env: Mapping[str, str] | None = None,
+                 kill_confirm_s: float = 5.0) -> None:
         if not python:
             raise ValueError("python is required")
+        self._kill_confirm = kill_confirm_s  # stop 기한 중 강제 종료 확인에 남겨 두는 시간
         self._python = python
         self._spec = dict(spec)
         self._grace = cancel_grace_s
@@ -152,6 +154,8 @@ class ChildEngineHandle:
         old = self._conn
         if old is not None and old.process.returncode is None:
             await self.stop(old.generation, deadline=time.monotonic() + 30)  # 기존 자식 종료 확인 후 다음 세대
+        # 이 await 중 취소되면 asyncio가 만든 자식을 죽이고 끝날 때까지 기다린 뒤 다시 던진다
+        # (base_events/unix_events._make_subprocess_transport: transp.close() → kill, 3.11 확인). hello 전이라 손자 없음.
         raw = await asyncio.create_subprocess_exec(
             self._python, "-m", "ai_worker.host.child_main",
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
@@ -169,6 +173,11 @@ class ChildEngineHandle:
             await conn.send({"t": "hello", "ipc": ipc.IPC_VERSION, "engine": self._spec}, time.monotonic() + 10)
         except BackendUnavailable:
             pass  # 바로 죽은 자식: wait_ready가 알린다
+        except asyncio.CancelledError:
+            # 시작이 취소됨(노드 종료 기한 등): 세대를 받은 쪽이 없으니 만든 자식을 남기지 않는다 (Codex 15-2)
+            process.kill()
+            conn.close(kill=True)
+            raise
         return conn.generation
 
     async def wait_ready(self, generation: int, *, deadline: float) -> None:
@@ -191,10 +200,16 @@ class ChildEngineHandle:
         conn = self._conn
         if conn is None or conn.generation != generation:
             return  # 그 세대는 이미 교체됨 (start가 종료를 확인했다)
+        # 기한 하나 안에서 끝낸다: 정상 종료는 '기한 - kill_confirm_s'까지, 남은 시간은 강제 종료 확인용.
+        # 기한 안에 종료를 확인 못 하면 stop_failed (확인 없이 '멈춤'으로 보지 않는다, D43).
+        def left(until: float) -> float:
+            return max(0.0, until - time.monotonic())
+
+        soft = deadline - self._kill_confirm
         process = conn.process
         if process.returncode is None:
             try:
-                await conn.send({"t": "shutdown"}, deadline)  # 막히면 기다리지 않고 아래에서 강제 종료
+                await conn.send({"t": "shutdown"}, soft)  # 막히면 기다리지 않고 아래에서 강제 종료
             except BackendUnavailable:
                 pass
             if process.stdin is not None:
@@ -203,17 +218,17 @@ class ChildEngineHandle:
                 except (OSError, RuntimeError):
                     pass
             try:
-                await asyncio.wait_for(process.wait(), timeout=max(0.0, deadline - time.monotonic()))
+                await asyncio.wait_for(process.wait(), timeout=left(soft))
             except TimeoutError:
                 process.kill()
                 try:
-                    await asyncio.wait_for(process.wait(), timeout=10)
+                    await asyncio.wait_for(process.wait(), timeout=left(deadline))
                 except TimeoutError:
                     raise BackendUnavailable("stop_failed") from None
         try:
-            await asyncio.wait_for(conn.closed.wait(), timeout=10)
+            await asyncio.wait_for(conn.closed.wait(), timeout=min(1.0, left(deadline)) or 0.05)
         except TimeoutError:
-            conn.close(kill=True)
+            conn.close(kill=True)  # 프로세스는 끝남(위에서 확인). 통로만 정리
         self._notify(conn.generation, process.returncode)
 
     def on_exit(self, callback: Callable[[ExitNotice], None]) -> None:

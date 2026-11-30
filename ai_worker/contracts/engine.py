@@ -23,7 +23,8 @@ class ExitNotice:
 
 class EngineHandle(Protocol):
     async def start(self) -> int:
-        """새 세대로 자식을 시작하고 세대 번호를 돌려준다. 세대 번호는 재사용하지 않는다."""
+        """새 세대로 자식을 시작하고 세대 번호를 돌려준다. 세대 번호는 재사용하지 않는다.
+        취소되면 그 호출이 만든 자식을 남기지 않는다 (세대 번호를 받은 쪽이 없어 아무도 끌 수 없으므로)."""
         ...
 
     async def wait_ready(self, generation: int, *, deadline: float) -> None:
