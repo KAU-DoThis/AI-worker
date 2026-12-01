@@ -14,7 +14,7 @@ from typing import Any
 
 FIELDS = frozenset({
     "event", "request_id", "model", "queue", "node_id", "generation", "code", "ok",
-    "ms", "count", "reason", "state", "retryable", "exit_code", "delay_s",
+    "ms", "count", "reason", "state", "retryable", "exit_code",
 })
 _MESSAGE_ID_EVENTS = frozenset({"format_error_no_id"})
 _MAX_STR = 128

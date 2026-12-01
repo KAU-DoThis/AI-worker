@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import asyncio
-import time
 from enum import StrEnum
 
 from ai_worker.exceptions import BackendUnavailable
@@ -18,7 +17,7 @@ from ai_worker.exceptions import BackendUnavailable
 class State(StrEnum):
     STARTING = "starting"
     READY = "ready"
-    BLOCKED = "blocked"   # 작업 중단을 확인 못 함: 수동 재시작 전까지 호출 안 함 (3단계 A안)
+    BLOCKED = "blocked"   # 작업 중단을 확인 못 함: 워커를 다시 켜기 전까지 호출 안 함 (3단계 A안)
     STOPPED = "stopped"   # 자식 종료·시작 실패·정상 종료
 
 
@@ -27,9 +26,6 @@ class EngineState:
         self.name = name
         self.state = State.STARTING
         self.generation = 0
-        self._ready_gen = 0          # 마지막으로 준비 상태가 된 세대
-        self._ready_at = 0.0         # 그 세대가 준비된 시각 (monotonic)
-        self._left_at = 0.0          # 그 세대가 준비 상태를 벗어난 시각 (0 = 아직 준비 중)
         self._ready = asyncio.Event()
         self._changed = asyncio.Event()
 
@@ -67,12 +63,6 @@ class EngineState:
     def is_ready(self) -> bool:
         return self.state is State.READY
 
-    def ready_span(self) -> float:
-        """지금 세대가 준비 상태로 있었던 시간(초). 준비된 적 없거나 아직 준비 중이면 0 (Codex 15-3: 실제 전이 시각으로 잰다)."""
-        if self._ready_gen != self.generation or not self._left_at:
-            return 0.0
-        return self._left_at - self._ready_at
-
     async def wait_ready(self) -> None:
         await self._ready.wait()
 
@@ -81,11 +71,6 @@ class EngineState:
         return self._changed
 
     def _set(self, state: State) -> None:
-        now = time.monotonic()
-        if state is State.READY:
-            self._ready_gen, self._ready_at, self._left_at = self.generation, now, 0.0
-        elif self.state is State.READY:
-            self._left_at = now
         self.state = state
         if state is State.READY:
             self._ready.set()

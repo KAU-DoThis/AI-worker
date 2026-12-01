@@ -30,7 +30,7 @@ class Rig:
     """노드 하나: LLM 큐(모델 Qwen/Qwen3-8B)와 Jeff 큐(모델 jeff-fintris)."""
 
     def __init__(self, *, llm_out=None, jeff_out=None, llm_delay=0.0, stops_on_timeout=True, llm_slots=2,
-                 inflight=4, visibility_s=60, ready=True, restart=None):
+                 inflight=4, visibility_s=60, ready=True):
         self.llm = FakeEngineHandle(output=llm_out or LlmResponse({"object": "chat.completion"}),
                                     call_delay_s=llm_delay, stops_on_timeout=stops_on_timeout)
         self.jeff = FakeEngineHandle(output=jeff_out or JeffScore({"slm": 0.9, "ask": 0.1}))
@@ -38,7 +38,7 @@ class Rig:
             ModelEntry("Qwen/Qwen3-8B", "llm", self.llm, EngineState("Qwen/Qwen3-8B"), Slots(llm_slots), 5.0),
             ModelEntry("jeff-fintris", "jeff", self.jeff, EngineState("jeff-fintris"), Slots(1), 5.0),
         ])
-        self.supervisor = Supervisor(self.registry, **(restart or {}))
+        self.supervisor = Supervisor(self.registry)
         self.sources = {"llm": FakeRequestSource(), "jeff": FakeRequestSource()}
         self.sink = FakeResultSink()
         executor = Executor(self.registry, node_id="n1", model_slot_wait_s=0.05)
