@@ -10,6 +10,8 @@ import time
 
 import pytest
 
+from ai_worker.observability.logs import error_reason
+
 from ai_worker.contracts.engine import EngineHandle, ExitNotice
 from ai_worker.exceptions import BackendError, BackendUnavailable, InferenceTimeout, ModelNotServed
 from ai_worker.host.launcher import ChildEngineHandle, child_env
@@ -128,8 +130,9 @@ def test_crash_fails_only_that_generation_and_restart_works():
     async def scenario():
         h = handle({"crash_on_call": True})
         g1, notices = await started(h)
-        with pytest.raises(BackendUnavailable):
+        with pytest.raises(BackendUnavailable) as crashed:
             await h.invoke(g1, llm_request(), deadline=soon())
+        assert error_reason(crashed.value) == "exited"   # 처리 중 자식 종료 → 로그 원인 = exited (D51, Codex 16재-2)
         await asyncio.sleep(0.3)
         h._spec["settings"] = {}                          # 운영자가 고쳐서 수동 재시작한 상황
         t0 = time.monotonic()
@@ -190,7 +193,7 @@ def test_not_ready_cases(settings, backend, expected):
                                             ("TIMEOUT", InferenceTimeout)])
 def test_engine_errors_cross_the_pipe_as_codes(code, expected):
     async def scenario():
-        h = handle({"fail_code": code})
+        h = handle({"fail_code": code, "fail_reason": "http_503"})
         g, _ = await started(h)
         try:
             with pytest.raises(expected) as info:
@@ -202,7 +205,25 @@ def test_engine_errors_cross_the_pipe_as_codes(code, expected):
     error = run(scenario())
     if isinstance(error, InferenceTimeout):
         assert error.stopped is True              # 엔진 쪽 중단 확인 여부가 그대로 건너온다
-    assert str(error) in (code, "TIMEOUT", "stopped")
+        assert str(error) == "stopped"
+    else:
+        assert str(error) == "http_503"           # 허용 목록의 원인 코드는 건너온다 (로그용)
+
+
+@pytest.mark.parametrize("reason", ["has space", "Prompt-Text", "한글", "secret_123", "merchant_9000", "echo"])
+def test_engine_error_reason_not_in_allowlist_is_dropped(reason):
+    """원인이 허용 목록에 없으면 통로에 싣지 않는다. 모양이 코드 같아도(secret_123) 버린다 (원칙 17, Codex 16-B1)."""
+    async def scenario():
+        h = handle({"fail_code": "BACKEND_UNAVAILABLE", "fail_reason": reason})
+        g, _ = await started(h)
+        try:
+            with pytest.raises(BackendUnavailable) as info:
+                await h.invoke(g, llm_request(), deadline=soon())
+            return info.value
+        finally:
+            await h.stop(g, deadline=soon())
+
+    assert str(run(scenario())) == "BACKEND_UNAVAILABLE"
 
 
 def test_jeff_shape_over_pipe():

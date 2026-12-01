@@ -149,6 +149,8 @@ class Child:
             reply = {"t": "error", "id": message.id, "code": error.code}
             if isinstance(error, InferenceTimeout):
                 reply["stopped"] = error.stopped
+            elif (reason := ipc.reason_of(error)) is not None:
+                reply["reason"] = reason
         except Exception:
             reply = {"t": "error", "id": message.id, "code": ErrorCode.BACKEND_ERROR.value}
         # 정해진 답은 취소가 와도 끝까지 보낸다 (보내는 중 cancel이 답을 'stopped=true'로 바꾸지 못하게)

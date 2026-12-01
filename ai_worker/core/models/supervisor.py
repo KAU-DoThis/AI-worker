@@ -15,7 +15,7 @@ from ai_worker.contracts.engine import ExitNotice
 from ai_worker.core.models.engine_state import State
 from ai_worker.core.models.registry import ModelEntry, Registry
 from ai_worker.exceptions import BackendUnavailable
-from ai_worker.observability.logs import record
+from ai_worker.observability.logs import error_reason, record
 
 
 class StartFailed(RuntimeError):
@@ -58,8 +58,7 @@ class Supervisor:
             await self._until_ready(entry, generation, deadline=t0 + entry.load_timeout_s)
         except Exception as error:  # 준비 실패·자식 실행 실패(파이썬 경로 틀림 등)
             entry.state.stopped()
-            reason = str(error) if isinstance(error, BackendUnavailable) else type(error).__name__
-            record("engine_start_failed", model=entry.name, reason=reason or "unavailable")
+            record("engine_start_failed", model=entry.name, reason=error_reason(error))  # 허용 목록 (D51, Codex 16재-1)
             return error  # gather가 모은다 (예외를 던지면 다른 엔진 시작이 취소되지 않게 값으로)
         if self._stopping.is_set():
             return None  # 준비 대기 중 노드가 꺼지기 시작함: 준비로 바꾸지 않는다 (stop_all이 이 세대를 끈다)

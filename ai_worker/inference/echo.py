@@ -5,6 +5,7 @@
 - ignore_cancel: true면 취소를 무시하고 계속 '작업' → 부모는 중단을 확인하지 못한다 (차단 시험)
 - crash_on_call: true면 호출을 받자마자 프로세스가 죽는다 (자식 종료 시험)
 - fail_code: 오류 코드 이름이면 그 오류로 실패한다
+- fail_reason: 실패 예외에 넣을 원인 문자열 (기본 "echo", 통로가 고정 코드 모양만 넘기는지 시험)
 - load_delay_s: 모델을 올리는 척 기다리는 시간 (준비 대기 시험)
 - print_noise: true면 stdout에 아무 글이나 찍는다 (라이브러리 print가 통로를 깨지 않는지 시험)
 - cancel_stops_work: false면 원격 서버처럼 '취소해도 멈춤 보장 못 함'으로 행동
@@ -41,6 +42,7 @@ class EchoEngine:
         self._ignore_cancel = bool(settings.get("ignore_cancel", False))
         self._crash = bool(settings.get("crash_on_call", False))
         self._fail = settings.get("fail_code")
+        self._fail_reason = str(settings.get("fail_reason", "echo"))
         self._load_delay = float(settings.get("load_delay_s", 0))
         self._noise = bool(settings.get("print_noise", False))
         self._report_env = [str(k) for k in settings.get("report_env", [])]
@@ -77,7 +79,7 @@ class EchoEngine:
                        *, budget_s: float) -> LlmResponse:
         await self._work()
         if self._fail:
-            raise self._failures[self._fail]("echo")
+            raise self._failures[self._fail](self._fail_reason)
         body: dict[str, Any] = {"model": model, "messages": len(messages), "option_keys": sorted(options)}
         if self._report_env:
             body["env"] = {k: os.environ.get(k) for k in self._report_env}
@@ -89,5 +91,5 @@ class EchoEngine:
                     instructions: str | None, options: Mapping[str, Any], *, budget_s: float) -> JeffScore:
         await self._work()
         if self._fail:
-            raise self._failures[self._fail]("echo")
+            raise self._failures[self._fail](self._fail_reason)
         return JeffScore({c.id: 1.0 / len(choices) for c in choices})

@@ -234,7 +234,7 @@ class Connection:
         if isinstance(reply, ipc.Error):
             if reply.code is ErrorCode.TIMEOUT:
                 raise InferenceTimeout(stopped=reply.stopped)
-            raise _ERRORS[reply.code](reply.code.value)
+            raise _ERRORS[reply.code](reply.reason or reply.code.value)
         return output_from(method, reply.output)
 
     async def _cancel(self, call_id: int) -> bool:

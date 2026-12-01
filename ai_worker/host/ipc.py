@@ -12,7 +12,9 @@
   {"t": "ready", "ipc": 1, "cancel_stops_work": true}   모델을 다 올렸다. 작업 취소·프로세스 종료가 엔진 일까지
                                                         멈추는지 (프로세스 안 엔진 true, HTTP 백엔드 false)
   {"t": "result", "id": 7, "output": {...}}
-  {"t": "error", "id": 7, "code": "BACKEND_ERROR"}      코드만. 예외 원문·요청 내용 없음 (원칙 17)
+  {"t": "error", "id": 7, "code": "BACKEND_ERROR", "reason": "http_429"}
+                                                        코드 + 엔진이 붙인 고정 원인 코드(있을 때만, 로그용).
+                                                        예외 원문·요청 내용 없음 (원칙 17)
                                                         TIMEOUT이면 "stopped": true|false (엔진 쪽 중단 확인 여부)
   {"t": "cancelled", "id": 7, "stopped": true}          자식 쪽 작업이 끝났다. stopped = 엔진 일까지 멈췄다고 보장하는가
                                                         (HTTP 백엔드는 원격 서버 중단을 모르므로 false)
@@ -27,6 +29,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from ai_worker.observability.logs import safe_reason
 from ai_worker.schemas import jsonsafe
 from ai_worker.schemas.errors import ErrorCode
 
@@ -34,6 +37,11 @@ IPC_VERSION = 1
 MAX_LINE_BYTES = 1024 * 1024  # 한 줄 상한. 요청(256KB)·응답(200KB)보다 넉넉히
 MAX_DEPTH = 80                # 요청·응답 64단 + 봉투 몇 단
 _CODE_RE = re.compile(r"[a-z_]{1,40}")  # fatal 코드
+
+
+def reason_of(error: BaseException) -> str | None:
+    """엔진 예외에 붙은 고정 원인 코드. 허용 목록(observability.logs.safe_reason)에 있는 값만 싣는다."""
+    return safe_reason(error.args[0]) if error.args else None
 METHODS = frozenset({"generate", "score"})
 
 
@@ -85,6 +93,7 @@ class Error:
     id: int
     code: ErrorCode
     stopped: bool = False  # TIMEOUT일 때만 의미. 모르면 False (멈췄다고 가정하지 않음)
+    reason: str | None = None  # 고정 원인 코드 (로그용). 결과 큐로는 안 나간다
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,7 +133,8 @@ def parse_child(line: bytes) -> ChildMessage:
             code = ErrorCode(msg.get("code"))
         except ValueError:
             raise IpcError("bad_code") from None
-        return Error(call_id, code, msg.get("stopped") is True)
+        # 자식이 보낸 원인도 믿지 않는다: 부모에서 허용 목록으로 다시 거른다 (Codex 16-B1)
+        return Error(call_id, code, msg.get("stopped") is True, safe_reason(msg.get("reason")))
     if kind == "cancelled":
         return Cancelled(call_id, msg.get("stopped") is True)
     raise IpcError("unknown_message")

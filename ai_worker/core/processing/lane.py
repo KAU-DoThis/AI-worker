@@ -19,7 +19,7 @@ from ai_worker.contracts.transport import MessageCodec, ReceivedMessage, Request
 from ai_worker.core.models.engine_state import EngineState
 from ai_worker.core.processing.executor import Executor, Outcome
 from ai_worker.core.processing.scheduler import Slots
-from ai_worker.observability.logs import record
+from ai_worker.observability.logs import error_reason, record
 from ai_worker.schemas.errors import ErrorCode
 from ai_worker.schemas.internal import Failure, FormatError, InferenceResult
 
@@ -63,7 +63,7 @@ class Lane:
                     messages = receive.result()
                 except Exception as error:  # 큐 연결 오류: 잠깐 쉬고 다시 (메시지는 큐에 그대로)
                     self._slots.release(n)
-                    record("receive_failed", queue=self.queue.name, reason=type(error).__name__)
+                    record("receive_failed", queue=self.queue.name, reason=error_reason(error))
                     if not await self._until(asyncio.sleep(RECEIVE_ERROR_PAUSE_S), stop_wait):
                         break
                     continue
@@ -127,7 +127,7 @@ class Lane:
         try:
             decoded = self._codec.decode(message.body)
         except Exception as error:  # 형식 오류로 확인 안 됨: 정상 메시지일 수 있으니 지우지 않는다 (7.6)
-            record("decode_crashed", queue=self.queue.name, reason=type(error).__name__)
+            record("decode_crashed", queue=self.queue.name, reason=error_reason(error))
             await self._release(message)
             return
 
@@ -160,7 +160,7 @@ class Lane:
             await self._sink.send(body)
         except Exception as error:  # 원 요청은 남긴다: 숨김 시간이 끝나면 다시 보인다
             record("result_send_failed", queue=self.queue.name, request_id=result.request_id,
-                   reason=type(error).__name__)
+                   reason=error_reason(error))
             return
         record("result_sent", queue=self.queue.name, request_id=result.request_id,
                ok=not isinstance(result, Failure),
@@ -171,13 +171,13 @@ class Lane:
         try:
             await self._source.delete(message.receipt)
         except Exception as error:  # 핸들 만료 등: 큐가 다시 보여 주면 중복 처리 (원칙 10: 두 번 처리돼도 안전)
-            record("delete_failed", queue=self.queue.name, reason=type(error).__name__)
+            record("delete_failed", queue=self.queue.name, reason=error_reason(error))
 
     async def _release(self, message: ReceivedMessage) -> None:
         try:
             await self._source.release(message.receipt)
         except Exception as error:
-            record("release_failed", queue=self.queue.name, reason=type(error).__name__)
+            record("release_failed", queue=self.queue.name, reason=error_reason(error))
 
     async def _keep_hidden(self, message: ReceivedMessage) -> None:
         """숨김 시간의 1/3마다 숨김을 다시 visibility_s로 늘린다 (7.5). 한 번 실패해도 다음 주기에 다시 한다:
@@ -188,4 +188,4 @@ class Lane:
             try:
                 await self._source.change_visibility(message.receipt, self._visibility_s)
             except Exception as error:
-                record("extend_failed", queue=self.queue.name, reason=type(error).__name__)
+                record("extend_failed", queue=self.queue.name, reason=error_reason(error))

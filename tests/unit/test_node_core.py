@@ -5,6 +5,7 @@
 """
 import asyncio
 import json
+import logging
 
 import pytest
 
@@ -16,7 +17,7 @@ from ai_worker.core.processing.executor import Executor
 from ai_worker.core.processing.lane import Lane
 from ai_worker.core.processing.scheduler import Slots
 from ai_worker.core.runtime.node import WorkerNode
-from ai_worker.exceptions import BackendError, InferenceTimeout
+from ai_worker.exceptions import BackendError, BackendUnavailable, InferenceTimeout
 from ai_worker.schemas.internal import JeffScore, LlmResponse
 from ai_worker.schemas.v1 import V1Codec
 from tests.fakes.handle import FakeEngineHandle
@@ -224,6 +225,92 @@ def test_engine_error_is_result_with_code_only():
     rig = run(go())
     (body,) = rig.sink.sent
     assert "secret" not in body and json.loads(body)["error"] == {"code": "BACKEND_ERROR"}
+
+
+def failed_lines(caplog):
+    return [json.loads(r.getMessage()) for r in caplog.records if '"inference_failed"' in r.getMessage()]
+
+
+def test_engine_error_reason_goes_to_log_only(caplog):
+    """원인 코드(http_429 등)는 로그에만 남고 결과 큐에는 코드만 간다."""
+    caplog.set_level(logging.INFO, logger="ai_worker")
+
+    async def go():
+        rig = Rig(llm_out=BackendUnavailable("http_429"))
+        put(rig.sources["llm"], llm_msg())
+        await rig.run_until(lambda: rig.sink.sent)
+        return rig
+
+    rig = run(go())
+    (body,) = rig.sink.sent
+    assert "429" not in body and json.loads(body)["error"] == {"code": "BACKEND_UNAVAILABLE"}
+    (line,) = failed_lines(caplog)
+    assert line["code"] == "BACKEND_UNAVAILABLE" and line["reason"] == "http_429"
+
+
+def test_receive_error_with_odd_response_keeps_lane_running(caplog):
+    """로그를 쓰다가 터지면 그 큐가 멈춘다 (Codex 16-B2): 이상한 response를 가진 받기 오류 뒤에도 계속 받는다."""
+    caplog.set_level(logging.INFO, logger="ai_worker")
+
+    class OddError(Exception):
+        response = {"Error": "failure"}
+
+    async def go():
+        rig = Rig()
+        source = rig.sources["llm"]
+        real = source.receive
+        calls = {"n": 0}
+
+        async def flaky(max_count):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise OddError("merchant_9000")
+            return await real(max_count)
+
+        source.receive = flaky
+        put(source, llm_msg())
+        await rig.run_until(lambda: rig.sink.sent, timeout=10)
+        return rig
+
+    rig = run(go())
+    assert rig.sink.sent  # 첫 받기가 실패해도 큐는 계속 돈다
+    lines = [json.loads(r.getMessage()) for r in caplog.records if '"receive_failed"' in r.getMessage()]
+    assert lines and lines[0]["reason"] == "aws_other"
+    assert all("merchant_9000" not in r.getMessage() for r in caplog.records)
+
+
+def test_engine_start_failure_reason_uses_allowlist(caplog):
+    """시작 실패 로그도 허용 목록을 거친다: 예외 인자가 무엇이든 그대로 남지 않는다 (Codex 16재-1)."""
+    caplog.set_level(logging.INFO, logger="ai_worker")
+
+    async def go():
+        rig = Rig()
+
+        async def bad_ready(generation, *, deadline):
+            raise BackendUnavailable("merchant_9000")
+
+        rig.llm.wait_ready = bad_ready
+        await rig.supervisor.start_all()
+        await rig.supervisor.stop_all(timeout_s=1)
+
+    run(go())
+    lines = [json.loads(r.getMessage()) for r in caplog.records if '"engine_start_failed"' in r.getMessage()]
+    assert lines and lines[0]["reason"] == "BackendUnavailable"
+    assert all("merchant_9000" not in r.getMessage() for r in caplog.records)
+
+
+def test_engine_error_sentence_is_not_logged(caplog):
+    caplog.set_level(logging.INFO, logger="ai_worker")
+
+    async def go():
+        rig = Rig(llm_out=BackendError("secret prompt text"))
+        put(rig.sources["llm"], llm_msg())
+        await rig.run_until(lambda: rig.sink.sent)
+
+    run(go())
+    (line,) = failed_lines(caplog)
+    assert line["reason"] == "BackendError"  # 문장은 버리고 예외 종류 이름만
+    assert all("secret" not in r.getMessage() for r in caplog.records)
 
 
 def test_lane_waits_until_engine_ready():

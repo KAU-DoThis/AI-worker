@@ -14,7 +14,7 @@ from enum import Enum
 
 from ai_worker.core.models.registry import Registry
 from ai_worker.exceptions import InferenceTimeout, WorkerError
-from ai_worker.observability.logs import record
+from ai_worker.observability.logs import error_reason, record
 from ai_worker.schemas.errors import ErrorCode
 from ai_worker.schemas.internal import Failure, InferenceRequest, InferenceResult, Success
 
@@ -66,7 +66,10 @@ class Executor:
                     record("engine_blocked", model=entry.name, generation=generation, reason="timeout_not_stopped")
                 return self._fail(request, ErrorCode.TIMEOUT)
             except WorkerError as error:
-                return self._fail(request, _code(error))
+                code = _code(error)
+                record("inference_failed", request_id=request.meta.request_id, model=entry.name,
+                       code=code.value, reason=error_reason(error))  # 원인 코드는 로그에만 (결과엔 코드만)
+                return self._fail(request, code)
             except Exception as error:  # 계약 밖의 예외 = 워커 버그. 결과는 돌려준다
                 record("executor_unexpected", model=entry.name, reason=type(error).__name__)
                 return self._fail(request, ErrorCode.BACKEND_ERROR)
