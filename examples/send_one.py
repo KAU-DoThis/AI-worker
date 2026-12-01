@@ -5,7 +5,7 @@
 
 - 큐 주소·모델 이름은 node.yaml에서 읽는다 (그 task의 첫 큐, 그 큐의 첫 모델).
 - 결과 큐에서 자기 request_id인 결과만 지운다. 남의 결과는 바로 다시 보이게 돌려놓는다.
-- Jeff 선택지·지시문은 학습 때 문장 그대로 (docs/JEFF_CALL.md). 워커는 이 문장을 모른다 — 요청에 실려 온다.
+- Jeff 선택지·지시문은 학습 때 문장 그대로 (Fintris 분류용 Jeff 프롬프트). 워커는 이 문장을 모른다 — 요청에 실려 온다.
 """
 from __future__ import annotations
 

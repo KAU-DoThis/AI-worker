@@ -21,7 +21,8 @@ AI 서버 ↔ 워커 큐 메시지. **승현 형식이 확정되기 전까지의
 ## Jeff 요청 `payload`
 
 ```json
-{"input": {"merchant_or_payee": "명동칼국수", "amount": 9000, "direction": "OUT", "occurred_at": "2026-11-18T12:30"},
+{"input": {"merchant_or_payee": "명동칼국수", "amount": 9000, "direction": "OUT", "account_type": "CARD",
+           "occurred_at": "2026-11-18T12:30"},
  "choices": [{"id": "slm", "text": "…"}, {"id": "ask", "text": "…"}],
  "instructions": "…",
  "options": {}}
@@ -32,10 +33,14 @@ AI 서버 ↔ 워커 큐 메시지. **승현 형식이 확정되기 전까지의
 | `input` | O | 판단할 상태 (비어 있지 않은 객체). 워커는 그대로 Jeff에 넘긴다 |
 | `choices` | O | 순서 있는 목록. `id`는 영문·숫자·`. _ : -` 1~64자, 중복 없음. `text`는 문자열 또는 생략 |
 | `instructions` | - | 지시문. 학습 때 문장을 그대로 쓴다 (문장 원본은 재혁이 준다) |
-| `options` | - | 객체. 거르지 않고 넘긴다 |
+| `options` | - | 객체. 엔진이 받는 키만 쓴다. Jeff는 `orders`(1·2)뿐, 다른 키는 `BACKEND_ERROR` |
 
-시연까지 선택지는 `slm`·`ask`, 문턱 0.2 적용과 다음 호출 결정은 AI 서버가 한다.
-실제 Jeff 입력 형식은 4단계에서 확인한 뒤 확정한다.
+워커가 지키는 Jeff 규칙:
+- `options`는 `orders`(1 또는 2)만 받는다. 2면 선택지 순서를 뒤집어 한 번 더 계산해 평균(시간 두 배). 다른 키는 `BACKEND_ERROR`.
+- 선택지 수는 그 모델이 학습한 개수까지. 넘으면 `BAD_REQUEST`.
+- 입력은 8192 토큰까지(Jeff 학습 길이). 넘으면 자르지 않고 `BAD_REQUEST`.
+
+모델별 내용(`input` 칸·선택지 문장·지시문)과 문턱은 Jeff 담당이 AI 서버에 따로 준다. 워커는 프롬프트를 들고 있지 않다 (D1·D38). 고르기와 다음 호출 결정은 AI 서버가 한다.
 
 ## LLM 요청 `payload`
 

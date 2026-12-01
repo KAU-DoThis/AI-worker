@@ -4,7 +4,7 @@
   AIW_JEFF_PYTHON  = Jeff를 깐 가상 환경의 python (예: ~/jeff-train/jeff/.venv/bin/python)
   AIW_JEFF_BASE    = 원본 체크포인트 폴더 (예: ~/jeff-train/models/jeff-base-v1.3)
   AIW_JEFF_ADAPTER = 어댑터 폴더 (예: ~/jeff-train/adapters/data-1102-mixed-3e5)
-선택지·지시문은 학습 때 문장 그대로 (jeff-webui/profiles/fintris/prompt.en.yaml, docs/JEFF_CALL.md).
+선택지·지시문은 학습 때 문장 그대로 (jeff-webui/profiles/fintris/prompt.en.yaml).
 """
 import asyncio
 import json
