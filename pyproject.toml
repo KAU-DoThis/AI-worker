@@ -13,9 +13,10 @@ dependencies = ["pyyaml>=6"]
 [project.optional-dependencies]
 # 부모 프로세스(큐 연결)
 sqs = ["boto3"]
-# Jeff 엔진 환경. Jeff 라이브러리(git, PyPI에 없음)는 4단계에서 커밋을 고정해 추가한다.
+# Jeff 엔진 환경. Jeff 라이브러리는 PyPI에 없어 git 커밋으로 고정한다 (실제 SQS 왕복에 쓴 커밋, 수정 없는 원본).
+# Jeff가 torch·transformers 버전을 고정하므로 여기선 따로 적지 않는다. Python 3.12 이상 (Jeff 요구).
 # CUDA용 torch는 README 순서대로 먼저 설치한다.
-jeff = ["torch", "transformers"]
+jeff = ["jeff @ git+https://github.com/firelex/jeff@3720e7c66d73b79a6e90189f3d5b0d6ecf03ddc0"]
 # LLM 엔진 환경
 openai = ["httpx>=0.27,<1"]  # openai SDK는 쓰지 않음: OpenAI 호환 API를 httpx로 직접 (09 리뷰, D39)
 ollama = ["httpx>=0.27,<1"]  # ollama SDK도 쓰지 않음 (D39)

@@ -48,12 +48,13 @@ pip install -e ".[llm]"
 python -m venv .venv-vllm    # vLLM 직접 실행 (리눅스 전용)
 pip install -e ".[vllm]"
 
-python -m venv .venv-jeff    # Jeff (CUDA용 torch를 먼저 설치)
+python3.12 -m venv .venv-jeff  # Jeff (Python 3.12 이상, CUDA용 torch 2.14.0을 먼저 설치)
 pip install -e ".[jeff]"
 ```
 
 - 엔진 환경의 python 경로(예: `.venv-jeff/bin/python`)는 node.yaml에 적는다.
-- CUDA용 torch: https://pytorch.org 에서 자기 CUDA 버전에 맞는 명령으로 먼저 설치한다.
+- CUDA용 torch: https://pytorch.org 에서 자기 CUDA 버전에 맞는 명령으로 먼저 설치한다. Jeff 환경은 Jeff가 고정한 `torch==2.14.0`과 같은 버전으로 설치한다(다르면 pip가 CPU용으로 바꿔 깐다).
+- `.[jeff]`는 Jeff 라이브러리를 GitHub(firelex/jeff)의 고정 커밋에서 받는다. git이 필요하다.
 
 ## 설정
 
