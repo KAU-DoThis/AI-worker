@@ -43,13 +43,13 @@ class Executor:
             return self._fail(request, _code(error))
         left = deadline - time.monotonic()
         if left <= 0:
-            return self._fail(request, ErrorCode.TIMEOUT)
+            return self._fail(request, ErrorCode.EXPIRED_REQUEST)
         until_deadline = left <= self._slot_wait  # 슬롯 대기 상한보다 기한이 먼저 온다
         if not await entry.slots.acquire(min(self._slot_wait, left)):
-            # 기한까지 기다렸는데 못 잡음: 되돌리면 다음엔 결과 없이 지워진다 → TIMEOUT으로 답 (Codex 14-1).
+            # 기한까지 기다렸는데 못 잡음: 되돌려도 이미 만료 → 바로 답 (Codex 14-1). 추론을 시작하지 않았으므로 EXPIRED_REQUEST.
             # 시계를 다시 읽지 않는다: 윈도우 시계 단위(15ms) 때문에 기한 직전으로 읽혀 되돌리기로 빠질 수 있다
             if until_deadline or deadline - time.monotonic() <= 0:
-                return self._fail(request, ErrorCode.TIMEOUT)
+                return self._fail(request, ErrorCode.EXPIRED_REQUEST)
             return Outcome.RELEASE
         generation = 0
         t0 = time.monotonic()
@@ -64,7 +64,7 @@ class Executor:
             except InferenceTimeout as error:
                 if not error.stopped and entry.state.block(generation):
                     record("engine_blocked", model=entry.name, generation=generation, reason="timeout_not_stopped")
-                return self._fail(request, ErrorCode.TIMEOUT)
+                return self._fail(request, ErrorCode.EXPIRED_REQUEST)  # 엔진 시간 초과는 늘 요청 기한이다 (D54)
             except WorkerError as error:
                 code = _code(error)
                 record("inference_failed", request_id=request.meta.request_id, model=entry.name,

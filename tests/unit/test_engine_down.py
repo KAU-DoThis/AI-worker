@@ -7,7 +7,7 @@ import asyncio
 
 from ai_worker.core.models.engine_state import State
 from tests.unit.test_node_core import Rig, put, run, until
-from tests.unit.test_v1_codec import jeff_msg, llm_msg
+from tests.unit.test_v1_codec import jeff_msg, llm_msg, rid
 
 QWEN = ("Qwen/Qwen3-8B", "llm")
 JEFF = ("jeff-fintris", "jeff")
@@ -20,8 +20,8 @@ def test_crashed_engine_is_not_restarted_and_its_queue_stops():
         await until(lambda: rig.state(*QWEN).is_ready and rig.state(*JEFF).is_ready)
         rig.llm.crash()
         await until(lambda: rig.state(*QWEN).state is State.STOPPED)
-        put(rig.sources["llm"], llm_msg(request_id="llm-after"))
-        put(rig.sources["jeff"], jeff_msg(request_id="jeff-after"))
+        put(rig.sources["llm"], llm_msg(request_id=rid("llm-after")))
+        put(rig.sources["jeff"], jeff_msg(request_id=rid("jeff-after")))
         await until(lambda: rig.sink.sent)
         await asyncio.sleep(0.2)  # 다시 켜졌다면 충분한 시간
         snapshot = (rig.llm.generation, rig.state(*QWEN).state, len(rig.sources["llm"].visible))
@@ -31,7 +31,7 @@ def test_crashed_engine_is_not_restarted_and_its_queue_stops():
 
     rig, (gen, state, left) = run(go())
     assert gen == 1 and state is State.STOPPED  # 새 세대를 만들지 않는다
-    assert [r["request_id"] for r in rig.results()] == ["jeff-after"]  # Jeff 큐는 계속 돈다
+    assert [r["request_id"] for r in rig.results()] == [rid("jeff-after")]  # Jeff 큐는 계속 돈다
     assert left == 1 and not rig.llm.invoked  # 죽은 엔진의 큐는 꺼내지 않는다 (요청은 큐에 그대로)
 
 

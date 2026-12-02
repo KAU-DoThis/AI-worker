@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 import time
 import uuid
@@ -27,18 +28,17 @@ INSTRUCTIONS = ("This card or bank transaction was not matched by the merchant d
                 "must be asked.")
 
 
-def build(task: str, model: str, text: str, ttl_s: float) -> dict:
-    msg = {"v": 1, "task": task, "request_id": f"test-{uuid.uuid4().hex[:12]}", "model": model,
-           "expires_at": time.time() + ttl_s}
+def build(task: str, model: str, text: str, ttl_s: float, reply_to: str) -> dict:
+    msg = {"version": 1, "task": {"jeff": "jeff.decide", "llm": "llm.chat"}[task], "request_id": str(uuid.uuid4()),
+           "reply_to": reply_to, "expires_at": math.ceil(time.time() + ttl_s)}
     if task == "jeff":
-        msg["payload"] = {"input": {"merchant_or_payee": text, "amount": 9000, "direction": "OUT",
+        msg["payload"] = {"model": model, "state": {"merchant_or_payee": text, "amount": 9000, "direction": "OUT",
                                     "account_type": "CARD", "occurred_at": "2026-11-18T12:30"},
-                          "choices": [{"id": "slm", "text": SLM}, {"id": "ask", "text": ASK}],
+                          "choices": [{"id": "slm", "description": SLM}, {"id": "ask", "description": ASK}],
                           "instructions": INSTRUCTIONS}
     else:
-        msg["payload"] = {"messages": [{"role": "user", "content": text}],
-                          "options": {"temperature": 0.2, "max_tokens": 64,
-                                      "chat_template_kwargs": {"enable_thinking": False}}}
+        msg["payload"] = {"model": model, "messages": [{"role": "user", "content": text}],
+                          "options": {"temperature": 0.2, "max_tokens": 64}}
     return msg
 
 
@@ -56,11 +56,11 @@ def main() -> int:
     result_url = cfg["result_queue"]["url"]
     sqs = boto3.client("sqs", region_name=(cfg.get("aws") or {}).get("region"))
 
-    msg = build(args.task, queue["models"][0], args.text, args.wait)
+    msg = build(args.task, queue["models"][0], args.text, args.wait, result_url)
     rid = msg["request_id"]
     sent_at = time.monotonic()
     sqs.send_message(QueueUrl=queue["url"], MessageBody=json.dumps(msg, ensure_ascii=False))
-    print(f"보냄: {rid} → {queue['name']} 큐 (모델 {msg['model']})")
+    print(f"보냄: {rid} → {queue['name']} 큐 (모델 {queue['models'][0]})")
 
     while time.monotonic() - sent_at < args.wait:
         got = sqs.receive_message(QueueUrl=result_url, MaxNumberOfMessages=10, WaitTimeSeconds=10)

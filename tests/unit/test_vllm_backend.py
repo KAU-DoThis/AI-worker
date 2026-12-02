@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from ai_worker.exceptions import BackendError, BadRequest, InferenceTimeout
+from ai_worker.exceptions import BackendError, BadRequest, InferenceTimeout, UnsupportedFeature
 from ai_worker.host.launcher import _group_running
 from ai_worker.inference.llm.vllm_backend import VllmBackend, _render_pool_of
 
@@ -36,7 +36,7 @@ class Chat:
     async def create_chat_completion(self, request, raw):
         self.seen.append(request)
         await asyncio.sleep(self.delay)
-        return Response({"object": "chat.completion"})
+        return Response({"choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}]})
 
 
 class Engine:
@@ -85,7 +85,7 @@ def test_text_and_text_parts_pass_through():
     b = backend()
     out = gen(b, [{"role": "user", "content": [{"type": "text", "text": "hi"}]},
                   {"role": "assistant", "content": None, "tool_calls": []}])
-    assert out.response == {"object": "chat.completion"}
+    assert out.response["content"] == "ok" and out.response["finish_reason"] == "stop"
 
 
 @pytest.mark.parametrize("messages, options", [
@@ -107,6 +107,28 @@ def test_media_allowed_only_by_setting_and_then_no_stop_guarantee():
     assert b.cancel_stops_work is False       # 디코딩 스레드는 취소로 안 멈춘다
     gen(b, [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:,x"}}]}])
     assert backend().cancel_stops_work is True
+
+
+def test_extra_body_and_schema_reach_vllm():
+    b = backend(extra_body={"chat_template_kwargs": {"enable_thinking": False}}, features=["json_schema"])
+    seen = []
+
+    async def create(request, raw):
+        seen.append(request)
+        return Response({"choices": [{"message": {"content": '{"a": 1}'}, "finish_reason": "stop"}]})
+    b._chat.create_chat_completion = create
+    out = asyncio.run(b.generate("q", TEXT, {"max_tokens": 8}, budget_s=5, schema={"type": "object"}))
+    assert out.response["structured_output"] == {"a": 1}
+    assert seen[0]["chat_template_kwargs"] == {"enable_thinking": False} and seen[0]["max_tokens"] == 8
+    assert seen[0]["response_format"]["json_schema"]["schema"] == {"type": "object"} and seen[0]["model"] == "q"
+    with pytest.raises(UnsupportedFeature):
+        asyncio.run(b.generate("q", TEXT, {}, budget_s=5, tools=[{"name": "x"}]))
+
+
+@pytest.mark.parametrize("extra", [{"mm_processor_kwargs": {}}, {"stream": True}, {"request_id": "x"}])
+def test_extra_body_cannot_open_media_or_reserved(extra):
+    with pytest.raises(ValueError):
+        VllmBackend(model="/m", served_name="q", extra_body=extra)
 
 
 @pytest.mark.parametrize("key", ["model", "messages", "stream", "request_id", "kv_transfer_params"])

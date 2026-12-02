@@ -7,6 +7,7 @@
 선택지·지시문은 학습 때 문장 그대로 (jeff-webui/profiles/fintris/prompt.en.yaml).
 """
 import asyncio
+import dataclasses
 import json
 import math
 import os
@@ -19,8 +20,7 @@ import pytest
 from ai_worker.exceptions import BackendError, InferenceTimeout
 from ai_worker.host.launcher import ChildEngineHandle, _group_running
 from ai_worker.schemas.internal import JeffRequest, JeffScore
-from ai_worker.schemas.v1 import V1Codec
-from tests.unit.test_v1_codec import jeff_msg
+from tests.unit.test_v1_codec import jeff_msg, codec as make_codec
 
 PYTHON = os.environ.get("AIW_JEFF_PYTHON")
 BASE = os.environ.get("AIW_JEFF_BASE")
@@ -43,13 +43,13 @@ INSTRUCTIONS = ("This card or bank transaction was not matched by the merchant d
 
 def request(merchant, **options):
     msg = jeff_msg(model="jeff-fintris")
-    msg["payload"] = {"input": {"merchant_or_payee": merchant, "amount": 9000, "direction": "OUT",
+    msg["payload"] = {"model": "jeff-fintris", "state": {"merchant_or_payee": merchant, "amount": 9000, "direction": "OUT",
                                 "account_type": "CARD", "occurred_at": "2026-11-18T12:30"},
-                      "choices": [{"id": "slm", "text": SLM}, {"id": "ask", "text": ASK}],
-                      "instructions": INSTRUCTIONS, "options": options}
-    req = V1Codec("jeff").decode(json.dumps(msg, ensure_ascii=False))
+                      "choices": [{"id": "slm", "description": SLM}, {"id": "ask", "description": ASK}],
+                      "instructions": INSTRUCTIONS}
+    req = make_codec("jeff").decode(json.dumps(msg, ensure_ascii=False))
     assert isinstance(req, JeffRequest)
-    return req
+    return dataclasses.replace(req, options=options)  # options는 큐 형식에 없다. 엔진 기능만 시험
 
 
 def test_jeff_self_inference_end_to_end():
@@ -93,7 +93,7 @@ def test_jeff_self_inference_end_to_end():
     assert f["cancel_stops_work"] is True
     for name in ("명동칼국수", "PAYCO", "김철수", "orders2", "after_timeout"):
         p = f[name].probabilities
-        assert set(p) == {"slm", "ask"} and math.isclose(sum(p.values()), 1.0, abs_tol=1e-3)
+        assert set(p) == {"slm", "ask"} and math.isclose(sum(p.values()), 1.0, abs_tol=1e-6)
     assert f["PAYCO"].probabilities["ask"] > f["명동칼국수"].probabilities["ask"]  # 결제대행은 물어봐야 한다
     assert isinstance(f["bad_option"], BackendError)
     assert isinstance(f["timeout"], InferenceTimeout) and f["timeout"].stopped is True

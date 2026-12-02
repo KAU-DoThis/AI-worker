@@ -34,7 +34,8 @@ class FakeLlmEngine:
     calls: list[dict[str, Any]] = field(default_factory=list)
 
     async def generate(self, model: str, messages: Sequence[Mapping[str, Any]], options: Mapping[str, Any],
-                       *, budget_s: float) -> LlmResponse:
+                       *, budget_s: float, tools: Sequence[Mapping[str, Any]] = (),
+                       schema: Mapping[str, Any] | None = None) -> LlmResponse:
         self.calls.append({"model": model, "messages": tuple(messages), "options": options, "budget_s": budget_s})
         if self.delay_s:
             await asyncio.sleep(self.delay_s)

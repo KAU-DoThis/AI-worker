@@ -6,7 +6,6 @@
 모델을 한 번만 올리려고 한 시나리오 안에서 여러 경우를 차례로 본다.
 """
 import asyncio
-import json
 import os
 import signal
 import sys
@@ -16,9 +15,8 @@ import pytest
 
 from ai_worker.exceptions import BackendError, BadRequest, InferenceTimeout
 from ai_worker.host.launcher import ChildEngineHandle, _group_running
-from ai_worker.schemas.internal import LlmRequest, LlmResponse
-from ai_worker.schemas.v1 import V1Codec
-from tests.unit.test_v1_codec import llm_msg
+from ai_worker.schemas.internal import LlmRequest, LlmResponse, RequestMeta
+from tests.unit.test_v1_codec import EXP, rid
 
 PYTHON = os.environ.get("AIW_VLLM_PYTHON")
 MODEL = os.environ.get("AIW_VLLM_MODEL")
@@ -37,16 +35,14 @@ ENGINE_ARGS = ["--gpu-memory-utilization", os.environ.get("AIW_VLLM_GPU_UTIL", "
 def handle():
     return ChildEngineHandle(python=PYTHON, cancel_grace_s=5.0, spec={
         "name": "qwen3-0.6b", "backend": "llm.vllm",
-        "settings": {"model": MODEL, "engine_args": ENGINE_ARGS}})
+        "settings": {"model": MODEL, "engine_args": ENGINE_ARGS,
+                     "extra_body": {"chat_template_kwargs": {"enable_thinking": False}}}})
 
 
-def request(content, **options):
-    msg = llm_msg(model="qwen3-0.6b")
-    msg["payload"] = {"messages": [{"role": "user", "content": content}],
-                      "options": {"chat_template_kwargs": {"enable_thinking": False}, **options}}
-    req = V1Codec("llm").decode(json.dumps(msg, ensure_ascii=False))
-    assert isinstance(req, LlmRequest)
-    return req
+def request(content, *, tools=(), schema=None, **options):
+    """엔진에 바로 넘길 요청. 큐 형식 검사(v1 codec)를 거치지 않아 시험용 옵션(min_tokens 등)도 넣을 수 있다."""
+    return LlmRequest(meta=RequestMeta(rid("vllm"), float(EXP)), model="qwen3-0.6b",
+                      messages=({"role": "user", "content": content},), options=options, tools=tuple(tools), schema=schema)
 
 
 def listening_addresses(pgid):
@@ -63,9 +59,10 @@ def group_gone(pgid):
     return not _group_running(pgid)
 
 
-WEATHER_TOOL = {"type": "function", "function": {
-    "name": "get_weather", "description": "도시의 현재 날씨",
-    "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}
+WEATHER_TOOL = {"name": "get_weather", "description": "도시의 현재 날씨",
+                "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}
+SCHEMA = {"type": "object", "properties": {"code": {"type": "string", "enum": ["CAFE", "UNKNOWN"]}},
+          "required": ["code"], "additionalProperties": False}
 
 
 def test_vllm_self_inference_end_to_end():
@@ -90,19 +87,21 @@ def test_vllm_self_inference_end_to_end():
         found["cancel_stops_work"] = h._conn.cancel_stops_work
         found["listen"] = listening_addresses(h._conn.process.pid)
 
-        # 1. 평범한 생성: OpenAI 모양 그대로
+        # 1. 평범한 생성: 표준 결과
         out = await h.invoke(g, request("1+1은? 숫자만", max_tokens=16, temperature=0), deadline=time.monotonic() + 60)
         found["plain"] = out
 
-        # 2. tool_calls: 응답에 그대로 실려 온다 (가공 없음)
-        out = await h.invoke(g, request("서울 날씨 알려줘", tools=[WEATHER_TOOL], tool_choice="auto",
+        # 2. 도구 호출: 인자는 객체
+        out = await h.invoke(g, request("서울 날씨 알려줘", tools=[WEATHER_TOOL],
                                         max_tokens=128, temperature=0), deadline=time.monotonic() + 60)
         found["tools"] = out
+        found["structured"] = await h.invoke(g, request("가맹점: 예시 카페", schema=SCHEMA, max_tokens=64, temperature=0),
+                                             deadline=time.monotonic() + 60)
 
         # 3. 잘못된 옵션 → BAD_REQUEST, 예약 키 → BACKEND_ERROR
         image = request([{"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}])
         for name, req in (("bad", request("x", temperature="hot")),
-                          ("reserved", request("x", request_id="steal")),
+                          ("reserved", request("x", request_id=rid("steal"))),
                           ("media", image)):
             try:
                 await h.invoke(g, req, deadline=time.monotonic() + 30)
@@ -149,12 +148,13 @@ def test_vllm_self_inference_end_to_end():
     assert f["cancel_stops_work"] is True
     assert f["listen"] and all(a.startswith("127.0.0.1:") for a in f["listen"]), f["listen"]  # gloo = 루프백만 (D46)
     plain = f["plain"]
-    assert isinstance(plain, LlmResponse) and plain.response["object"] == "chat.completion"
-    assert "2" in plain.response["choices"][0]["message"]["content"]
-    assert "usage" in plain.response
+    assert isinstance(plain, LlmResponse) and plain.response["finish_reason"] == "stop"
+    assert "2" in plain.response["content"] and "<think>" not in plain.response["content"]
 
-    calls = f["tools"].response["choices"][0]["message"]["tool_calls"]
-    assert calls and calls[0]["function"]["name"] == "get_weather"
+    (tool_call,) = f["tools"].response["tool_calls"]
+    assert tool_call["name"] == "get_weather" and isinstance(tool_call["arguments"], dict)
+    assert f["tools"].response["finish_reason"] == "tool_calls"
+    assert f["structured"].response["structured_output"]["code"] in ("CAFE", "UNKNOWN")
 
     assert isinstance(f["bad"], BadRequest)
     assert isinstance(f["reserved"], BackendError)

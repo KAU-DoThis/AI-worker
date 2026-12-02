@@ -41,3 +41,9 @@ class BadRequest(WorkerError):
 
 class BackendError(WorkerError):
     code = "BACKEND_ERROR"
+
+
+class UnsupportedFeature(WorkerError):
+    """이 모델이 못 하는 기능 (설정의 features)."""
+
+    code = "UNSUPPORTED_FEATURE"

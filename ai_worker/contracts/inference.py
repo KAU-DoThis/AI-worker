@@ -1,4 +1,4 @@
-"""추론 약속: JeffEngine.score(입력, 선택지) → 확률 / LlmEngine.generate(모델, messages, 옵션) → 엔진 응답 그대로. (2단계)
+"""추론 약속: JeffEngine.score(입력, 선택지) → 확률 / LlmEngine.generate(모델, messages, 옵션) → 프로토콜 표준 결과. (2단계)
 
 LLM 백엔드 추상화(원문 19행): vLLM·Ollama·OpenAI 호환은 모두 generate 하나에 붙는다.
 host의 proxy도 같은 모양이라 core는 엔진이 자식 프로세스인지 모른다.
@@ -36,4 +36,6 @@ class LlmEngine(Protocol):
         options: Mapping[str, Any],
         *,
         budget_s: float,
+        tools: Sequence[Mapping[str, Any]] = (),
+        schema: Mapping[str, Any] | None = None,
     ) -> LlmResponse: ...

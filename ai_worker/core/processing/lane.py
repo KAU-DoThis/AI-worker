@@ -3,7 +3,9 @@
 - 이 큐의 모델이 **전부 준비**일 때만 받는다 (원칙 14, 7.8 — 큐 약속을 다 지킬 수 있을 때만 그 큐를 본다).
 - 큐 슬롯을 먼저 잡고 그 수만큼만 꺼낸다. 남은 슬롯은 바로 반납 (7.2-1). 메시지 하나 = 슬롯 하나, finally에서 반납.
 - 받은 직후부터 삭제·되돌리기가 끝날 때까지 숨김 시간을 연장한다. 모든 종료 경로에서 연장을 멈춘다 (7.5).
-- 삭제는 결과를 보낸 뒤에만 (원칙 10). 예외 두 가지: request_id 없는 형식 오류, 받을 때 이미 기한이 지난 요청.
+- 삭제는 결과를 보낸 뒤에만 (원칙 10, 예외 없음). 기한이 지난 요청도 EXPIRED_REQUEST로 답한 뒤 지운다.
+- 답할 곳을 믿을 수 없는 메시지(ID·reply_to)는 답하지도 지우지도 되돌리지도 않는다: 숨김 시간이 끝나면 큐가 다시
+  보여 주고, 정리는 요청 큐의 redrive 정책 몫이다. 바로 되돌리면 같은 메시지를 쉬지 않고 다시 꺼내게 된다.
 - 결과 발행이 실패하면 지우지도 되돌리지도 않는다: 연장만 멈추고 숨김 시간이 끝나면 큐가 다시 보여 준다 (D32 원 요청 보존).
 - codec이 형식 오류로 확인하지 못한 예외는 삭제하지 않고 되돌린다 (7.6).
 - 정상 종료: 받기를 멈추고, 처리 중인 것만 끝내고, 못 끝낸 건 지우지 않는다 (원칙 15).
@@ -135,16 +137,16 @@ class Lane:
             if decoded.request_id is None:
                 record("format_error_no_id", queue=self.queue.name, reason=decoded.reason,
                        message_id=message.message_id)
-                await self._delete(message)
                 return
             record("format_error", queue=self.queue.name, request_id=decoded.request_id, reason=decoded.reason)
-            await self._reply(message, Failure(decoded.request_id, self._node_id, ErrorCode.BAD_REQUEST))
+            await self._reply(message, Failure(decoded.request_id, self._node_id, decoded.code))
             return
 
         left = decoded.meta.expires_at - self._clock()
-        if left <= 0:  # 기다리는 쪽이 이미 포기함: 추론 없이 삭제 (원칙 10②)
+        if left <= 0:  # 추론하지 않고 만료로 답한다
             record("expired_on_receive", queue=self.queue.name, request_id=decoded.meta.request_id)
-            await self._delete(message)
+            await self._reply(message, Failure(decoded.meta.request_id, self._node_id, ErrorCode.EXPIRED_REQUEST,
+                                               decoded.model, decoded.meta.expires_at))
             return
         deadline = time.monotonic() + left
         outcome = await self._executor.run(decoded, deadline, allowed=self.queue.models)

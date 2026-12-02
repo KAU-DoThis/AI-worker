@@ -13,7 +13,9 @@ def _leaf_codes():
 
 def test_every_code_has_an_exception_and_back():
     codes = _leaf_codes()
-    assert set(codes) == {c.value for c in ErrorCode}
+    # 엔진을 부르기 전에 정해지는 코드라 예외가 없다
+    before_engine = {ErrorCode.EXPIRED_REQUEST, ErrorCode.UNSUPPORTED_TASK}
+    assert set(codes) == {c.value for c in ErrorCode} - before_engine
 
 
 def test_oom_keeps_backend_unavailable_code():

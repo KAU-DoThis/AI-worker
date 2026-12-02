@@ -26,20 +26,21 @@ from ai_worker.schemas.internal import Choice, JeffScore, LlmResponse
 
 def build_engine(backend: str, settings: Mapping[str, Any], served: str) -> tuple[str, Any]:
     """조립 표: 백엔드 이름 → (method, 엔진). 표에 없는 이름은 거절. import는 고른 것만 한다."""
+    chat = {"extra_body": settings.get("extra_body"), "features": settings.get("features")}  # 대화 모델 공통 설정
     if backend == "llm.vllm":  # 본체: 자식 안에서 직접 추론 (원문 17행)
         from ai_worker.inference.llm.vllm_backend import VllmBackend
         return "generate", VllmBackend(model=settings["model"], served_name=served,
                                        engine_args=list(settings.get("engine_args", [])),
-                                       allow_media=settings.get("allow_media", False) is True)
+                                       allow_media=settings.get("allow_media", False) is True, **chat)
     if backend == "jeff.local":  # 본체: 자식 안에서 Jeff 직접 추론 (원문 17·33행)
         from ai_worker.inference.jeff.local import JeffLocal
         return "score", JeffLocal(base=settings["base"], adapter=settings.get("adapter"))
     if backend == "llm.openai":
         from ai_worker.inference.llm.openai_backend import OpenAiBackend
-        return "generate", OpenAiBackend(base_url=settings["base_url"], api_key=settings.get("api_key"))
+        return "generate", OpenAiBackend(base_url=settings["base_url"], api_key=settings.get("api_key"), **chat)
     if backend == "llm.ollama":
         from ai_worker.inference.llm.ollama_backend import OllamaBackend
-        return "generate", OllamaBackend(host=settings["host"])
+        return "generate", OllamaBackend(host=settings["host"], **chat)
     if backend == "debug.echo":
         from ai_worker.inference.echo import EchoEngine
         return "generate", EchoEngine(settings)
@@ -177,7 +178,12 @@ class Child:
             messages = args.get("messages")
             if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):
                 raise _Code(ErrorCode.BAD_REQUEST)
-            out = await self._engine.generate(self._served, messages, options, budget_s=message.budget_s)
+            tools, schema = args.get("tools", []), args.get("schema")
+            if (not isinstance(tools, list) or not all(isinstance(t, dict) for t in tools)
+                    or not (schema is None or isinstance(schema, dict))):
+                raise _Code(ErrorCode.BAD_REQUEST)
+            out = await self._engine.generate(self._served, messages, options, budget_s=message.budget_s,
+                                              tools=tools, schema=schema)
             if not isinstance(out, LlmResponse):
                 raise _Code(ErrorCode.BACKEND_ERROR)
             return {"response": dict(out.response)}

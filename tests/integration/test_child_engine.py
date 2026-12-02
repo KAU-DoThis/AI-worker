@@ -16,9 +16,8 @@ from ai_worker.contracts.engine import EngineHandle, ExitNotice
 from ai_worker.exceptions import BackendError, BackendUnavailable, InferenceTimeout, ModelNotServed
 from ai_worker.host.launcher import ChildEngineHandle, child_env
 from ai_worker.schemas.internal import Choice, JeffRequest, JeffScore, LlmRequest, LlmResponse, RequestMeta
-from ai_worker.schemas.v1 import V1Codec
 from tests.unit.test_contracts_with_fakes import conforms
-from tests.unit.test_v1_codec import llm_msg
+from tests.unit.test_v1_codec import llm_msg, codec as make_codec
 
 pytestmark = pytest.mark.integration
 
@@ -29,7 +28,7 @@ def handle(settings=None, *, backend="debug.echo", name="echo", grace=2.0):
 
 
 def llm_request(model="echo"):
-    req = V1Codec("llm").decode(json.dumps(llm_msg(model=model)))
+    req = make_codec("llm").decode(json.dumps(llm_msg(model=model)))
     assert isinstance(req, LlmRequest)
     return req
 

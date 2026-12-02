@@ -23,7 +23,7 @@
 - 포트 (원칙 8 "들어오는 포트가 없다", D46): 엔진 코어 안의 torch 분산 통신(gloo)이 GPU 한 장이어도 대기 포트를 연다.
   vLLM을 고치지 않고 `GLOO_SOCKET_IFNAME=lo`를 넣어 그 포트를 루프백(127.0.0.1)에만 묶는다 — 바깥에서 들어올 수 없다.
 - 엔진 코어는 손자 프로세스다. 자식이 죽어도 손자까지 끝내는 건 launcher의 프로세스 그룹이 맡는다 (D43).
-- 응답은 vLLM 결과 그대로 (D5). 오류는 코드만, vLLM 오류 문구는 버린다 (원칙 17).
+- 응답은 표준 결과로 바꿔 돌려준다 (D55). 오류는 코드만, vLLM 오류 문구는 버린다 (원칙 17).
 """
 from __future__ import annotations
 
@@ -32,10 +32,11 @@ import contextlib
 import os
 import threading
 import types
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from ai_worker.exceptions import BackendError, BackendUnavailable, BadRequest, InferenceTimeout, ModelNotServed
+from ai_worker.inference.llm import chat_format
 from ai_worker.schemas.internal import LlmResponse
 
 PINNED_VERSION = "0.34.0"
@@ -56,7 +57,8 @@ _FORCED_ENV = {"GLOO_SOCKET_IFNAME": "lo"}
 
 class VllmBackend:
     def __init__(self, *, model: str, served_name: str, engine_args: Sequence[str] = (),
-                 allow_media: bool = False, confirm_s: float = 5.0) -> None:
+                 allow_media: bool = False, confirm_s: float = 5.0, extra_body: Mapping[str, Any] | None = None,
+                 features: Collection[str] | None = None) -> None:
         if not model or not served_name:
             raise ValueError("model and served_name are required")
         if not all(isinstance(a, str) for a in engine_args):
@@ -68,6 +70,10 @@ class VllmBackend:
             self._argv += ["--allowed-media-domains", _NO_MEDIA_DOMAIN]
         self._argv += _FORCED_TAIL_ARGS
         self._allow_media = allow_media is True
+        self._extra = chat_format.check_extra_body(extra_body)
+        if MEDIA_OPTIONS & self._extra.keys():
+            raise ValueError("bad_extra_body")
+        self._features = chat_format.check_features(features)
         # 취소 = abort 처리 확인, 프로세스 종료 = 그룹째 종료 (D42·D43). 미디어를 받으면 디코딩 스레드가 남을 수 있어 보장 없음
         self.cancel_stops_work = not self._allow_media
         self._confirm_s = confirm_s
@@ -139,6 +145,8 @@ class VllmBackend:
         options: Mapping[str, Any],
         *,
         budget_s: float,
+        tools: Sequence[Mapping[str, Any]] = (),
+        schema: Mapping[str, Any] | None = None,
     ) -> LlmResponse:
         if budget_s <= 0:
             raise InferenceTimeout(stopped=True)  # 시작하지 않았다
@@ -146,10 +154,11 @@ class VllmBackend:
             raise BackendUnavailable("not_loaded")
         if RESERVED_OPTIONS & options.keys():
             raise BackendError("reserved_option")
+        chat_format.require(self._features, tools, schema)
         if not self._allow_media and (MEDIA_OPTIONS & options.keys() or not all(map(_text_only, messages))):
             raise BadRequest("media_not_allowed")
         try:
-            request = self._request_type(**options, model=model, messages=[dict(m) for m in messages])
+            request = self._request_type(**chat_format.openai_body(messages, options, self._extra, tools, schema), model=model)
         except (ValueError, TypeError):  # pydantic ValidationError는 ValueError 하위
             raise BadRequest("bad_options") from None
         try:
@@ -167,7 +176,7 @@ class VllmBackend:
             raise BackendError(f"vllm_{code}")
         if not isinstance(result, self._response_type):  # 스트림 등 (stream은 예약 키라 오면 안 됨)
             raise BackendError("unexpected_result")
-        return LlmResponse(result.model_dump(mode="json"))
+        return chat_format.from_openai(result.model_dump(mode="json"), messages, schema is not None)
 
     async def _confirm_stopped(self) -> bool:
         """엔진 코어(ABORT 처리)와 렌더러 스레드(글자 처리)가 둘 다 멈췄는지, 합쳐서 confirm_s 안에 확인한다 (D45)."""

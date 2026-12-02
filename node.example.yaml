@@ -13,12 +13,12 @@ queues:                       # 이 노드가 볼 요청 큐. 큐 약속(받을 
     task: jeff                # jeff / llm — 이 큐가 받는 요청 종류
     max_inflight: 2           # 이 큐에서 동시에 처리할 메시지 수
     url: https://sqs.<region>.amazonaws.com/<계정번호>/<jeff-요청-큐>
-    models: [jeff-classifier]
+    models: [merchant-route]
   - name: llm
     task: llm
     max_inflight: 4
     url: https://sqs.<region>.amazonaws.com/<계정번호>/<llm-요청-큐>
-    models: [qwen-chat]
+    models: [default]
 
 result_queue:
   url: https://sqs.<region>.amazonaws.com/<계정번호>/<공용-결과-큐>
@@ -32,7 +32,7 @@ timing:                       # 큐 설정(7.7)과 같은 값을 적는다. 워�
   shutdown_grace_s: 30
 
 models:                       # 이 노드가 시작할 때 준비하는 모델 (요청은 이 중에서 이름으로 고른다)
-  - name: jeff-classifier
+  - name: merchant-route      # AI 서버가 부르는 별칭
     backend: jeff.local
     python: <Jeff 엔진 가상 환경의 python 경로>
     base: <원본 Jeff 모델 폴더>
@@ -40,10 +40,16 @@ models:                       # 이 노드가 시작할 때 준비하는 모델 
     gpu: 0
     vram_gb: 3
     max_concurrency: 1
-  - name: qwen-chat
+  - name: default             # AI 서버가 부르는 별칭
     backend: llm.openai        # llm.vllm / llm.ollama / llm.openai
     python: <LLM 엔진 가상 환경의 python 경로>
     base_url: http://localhost:8000/v1
     served_name: <서버가 부르는 모델 이름>
     api_key_env: LLM_API_KEY   # 키 값은 .env에만
+    # extra_body: 요청마다 같이 보낼 모델별 칸. Qwen3는 생각을 꺼야 답이 길이 제한에 안 걸린다 (Ollama는 think: false)
+    extra_body: {chat_template_kwargs: {enable_thinking: false}}
+    # features: 이 모델이 할 수 있는 것. 안 적으면 둘 다. 못 하는 것을 빼면 UNSUPPORTED_FEATURE로 답한다
+    features: [tools, json_schema]
+    # llm.vllm에서 도구를 쓰려면 engine_args에: --enable-auto-tool-choice, --tool-call-parser, hermes
+    # 길이(--max-model-len)는 입력 + max_tokens(채팅 계획은 2048)가 들어가게
     max_concurrency: 4

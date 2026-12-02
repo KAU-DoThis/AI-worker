@@ -19,12 +19,11 @@ from ai_worker.core.processing.scheduler import Slots
 from ai_worker.core.runtime.node import WorkerNode
 from ai_worker.exceptions import BackendError, BackendUnavailable, InferenceTimeout
 from ai_worker.schemas.internal import JeffScore, LlmResponse
-from ai_worker.schemas.v1 import V1Codec
 from tests.fakes.handle import FakeEngineHandle
 from tests.fakes.transport import FakeRequestSource, FakeResultSink
-from tests.unit.test_v1_codec import EXP, jeff_msg, llm_msg
+from tests.unit.test_v1_codec import EXP, jeff_msg, llm_msg, codec as make_codec, rid
 
-NOW = EXP - 30  # 요청 기한 30초 전
+NOW = EXP - 29.75  # 요청 기한 약 30초 전. 기한은 정수 초라서 NOW+0.75가 1초 안쪽의 정수 기한이 된다
 
 
 class Rig:
@@ -46,7 +45,7 @@ class Rig:
         self.lanes = []
         for task, model in (("llm", "Qwen/Qwen3-8B"), ("jeff", "jeff-fintris")):
             queue = QueueConfig(task, task, f"url-{task}", (model,), inflight)
-            self.lanes.append(Lane(queue, source=self.sources[task], sink=self.sink, codec=V1Codec(task),
+            self.lanes.append(Lane(queue, source=self.sources[task], sink=self.sink, codec=make_codec(task),
                                    executor=executor, engines=[self.registry.get(model, task).state],
                                    node_id="n1", visibility_s=visibility_s, clock=lambda: NOW))
         self.node = WorkerNode(node_id="n1", supervisor=self.supervisor, registry=self.registry, lanes=self.lanes, shutdown_grace_s=2.0)
@@ -96,9 +95,9 @@ def test_llm_and_jeff_round_trip_then_delete():
 
     rig, llm_id, jeff_id = run(go())
     by_id = {r["request_id"]: r for r in rig.results()}
-    assert by_id["r-2"]["ok"] is True and by_id["r-2"]["node_id"] == "n1"
-    assert by_id["r-2"]["result"] == {"object": "chat.completion"}
-    assert by_id["r-1"]["result"] == {"probabilities": {"slm": 0.9, "ask": 0.1}}
+    assert by_id[rid("r-2")]["ok"] is True
+    assert by_id[rid("r-2")]["result"] == {"object": "chat.completion"}
+    assert by_id[rid("r-1")]["result"] == {"choice": "slm", "probabilities": {"slm": 0.9, "ask": 0.1}}
     assert rig.sources["llm"].deleted == [llm_id] and rig.sources["jeff"].deleted == [jeff_id]
     assert rig.llm.invoked[0][0] == 1  # 세대 1로 호출
 
@@ -106,25 +105,47 @@ def test_llm_and_jeff_round_trip_then_delete():
 def test_format_error_with_id_replies_bad_request_then_deletes():
     async def go():
         rig = Rig()
-        put(rig.sources["llm"], llm_msg(v=99))
+        put(rig.sources["llm"], llm_msg(version=99))
         await rig.run_until(lambda: rig.sources["llm"].deleted)
         return rig
 
     rig = run(go())
     (result,) = rig.results()
-    assert result["ok"] is False and result["error"] == {"code": "BAD_REQUEST"} and result["request_id"] == "r-2"
+    assert result["ok"] is False and result["error"]["code"] == "INVALID_PAYLOAD" and result["request_id"] == rid("r-2")
     assert not rig.llm.invoked
 
 
-def test_format_error_without_id_is_deleted_without_reply():
+@pytest.mark.parametrize("body", [
+    "not json",
+    json.dumps(llm_msg(request_id="not-a-uuid")),
+    json.dumps(llm_msg(reply_to="https://sqs.example/attacker-queue")),
+], ids=["not-json", "bad-id", "bad-reply-to"])
+def test_unanswerable_message_is_left_for_redrive(body):
+    """답하지도, 지우지도, 바로 되돌리지도 않는다. 숨김 시간이 끝나면 큐가 다시 보여 준다 (redrive 몫)."""
+    async def go():
+        rig = Rig(inflight=1)
+        src = rig.sources["llm"]
+        src.put(body)
+        good = put(src, llm_msg())  # 슬롯을 돌려받았는지: 다음 요청이 처리돼야 한다
+        await rig.run_until(lambda: src.deleted)
+        return rig, good
+
+    rig, good = run(go())
+    src = rig.sources["llm"]
+    assert src.deleted == [good] and src.released == []
+    assert [m for m, _ in src.in_flight.values()] == ["m1"]
+    assert [r["request_id"] for r in rig.results()] == [rid("r-2")]
+
+
+def test_other_task_replies_unsupported_task():
     async def go():
         rig = Rig()
-        rig.sources["llm"].put("not json")
+        put(rig.sources["llm"], jeff_msg())  # LLM 큐에 Jeff 작업
         await rig.run_until(lambda: rig.sources["llm"].deleted)
         return rig
 
-    rig = run(go())
-    assert rig.sink.sent == [] and rig.sources["llm"].deleted == ["m1"]
+    (result,) = run(go()).results()
+    assert result["error"]["code"] == "UNSUPPORTED_TASK" and result["request_id"] == rid("r-1")
 
 
 def test_wrong_task_model_is_model_not_served():
@@ -135,18 +156,31 @@ def test_wrong_task_model_is_model_not_served():
         return rig
 
     (result,) = run(go()).results()
-    assert result["error"] == {"code": "MODEL_NOT_SERVED"} and result["retryable"] is False
+    assert result["error"]["code"] == "UNSUPPORTED_MODEL" and result["error"]["retryable"] is False
 
 
-def test_expired_on_receive_is_deleted_without_inference():
+def test_expired_on_receive_is_answered_without_inference():
     async def go():
         rig = Rig()
-        put(rig.sources["llm"], llm_msg(expires_at=NOW - 1))
+        put(rig.sources["llm"], llm_msg(expires_at=EXP - 31))
         await rig.run_until(lambda: rig.sources["llm"].deleted)
         return rig
 
     rig = run(go())
-    assert rig.sink.sent == [] and not rig.llm.invoked
+    (result,) = rig.results()
+    assert result["error"]["code"] == "EXPIRED_REQUEST" and not rig.llm.invoked
+
+
+def test_expired_reply_failure_keeps_original_request():
+    async def go():
+        rig = Rig()
+        rig.sink.fail_next = 1
+        put(rig.sources["llm"], llm_msg(expires_at=EXP - 31))
+        await rig.run_until(lambda: rig.sink.fail_next == 0 and not rig.lanes[0]._tasks, timeout=1.0)
+        return rig
+
+    rig = run(go())
+    assert rig.sink.sent == [] and rig.sources["llm"].deleted == [] and len(rig.sources["llm"].in_flight) == 1
 
 
 def test_send_failure_keeps_original_request():
@@ -169,23 +203,23 @@ def test_send_failure_keeps_original_request():
 def test_timeout_not_stopped_blocks_engine_and_stops_receiving():
     async def go():
         rig = Rig(llm_delay=60, stops_on_timeout=False)
-        put(rig.sources["llm"], llm_msg(expires_at=NOW + 0.2))
+        put(rig.sources["llm"], llm_msg(expires_at=EXP - 29))
         await rig.run_until(lambda: rig.sink.sent)
-        put(rig.sources["llm"], llm_msg(request_id="r-3"))
+        put(rig.sources["llm"], llm_msg(request_id=rid("r-3")))
         await asyncio.sleep(0.1)
         return rig
 
     rig = run(go())
     (result,) = rig.results()
-    assert result["error"] == {"code": "TIMEOUT"} and result["retryable"] is True
+    assert result["error"]["code"] == "EXPIRED_REQUEST" and result["error"]["retryable"] is False
     assert rig.state("Qwen/Qwen3-8B", "llm").state is State.STOPPED  # 차단 → 노드 종료 때 중단으로
 
 
 def test_blocked_engine_lane_does_not_receive():
     async def go():
         rig = Rig(llm_delay=60, stops_on_timeout=False)
-        put(rig.sources["llm"], llm_msg(expires_at=NOW + 0.2))
-        put(rig.sources["llm"], llm_msg(request_id="r-3"))
+        put(rig.sources["llm"], llm_msg(expires_at=EXP - 29))
+        put(rig.sources["llm"], llm_msg(request_id=rid("r-3")))
         task = asyncio.create_task(rig.node.run())
         await until(lambda: rig.state("Qwen/Qwen3-8B", "llm").state is State.BLOCKED)
         blocked = rig.state("Qwen/Qwen3-8B", "llm").state is State.BLOCKED
@@ -198,7 +232,7 @@ def test_blocked_engine_lane_does_not_receive():
     assert blocked
     # 두 번째 메시지는 같은 받기에서 같이 꺼내졌다면 BACKEND_UNAVAILABLE(차단 뒤 허가 없음), 아니면 큐에 남아 있다
     codes = [r["error"]["code"] for r in rig.results()]
-    assert codes[0] == "TIMEOUT"
+    assert codes[0] == "EXPIRED_REQUEST"
     # 차단 뒤엔 받지 않는다: 같은 받기에서 같이 꺼낸 r-3만 (차단 전에 허가를 받아) 돌았을 수 있다
     assert len(rig.llm.invoked) <= 2 and sum(rig.sources["llm"].received_count.values()) == 2
 
@@ -206,8 +240,8 @@ def test_blocked_engine_lane_does_not_receive():
 def test_model_slot_busy_releases_message():
     async def go():
         rig = Rig(llm_delay=0.5, llm_slots=1)
-        put(rig.sources["llm"], llm_msg(request_id="a"))
-        put(rig.sources["llm"], llm_msg(request_id="b"))
+        put(rig.sources["llm"], llm_msg(request_id=rid("a")))
+        put(rig.sources["llm"], llm_msg(request_id=rid("b")))
         await rig.run_until(lambda: rig.sources["llm"].released)
         return rig
 
@@ -224,7 +258,7 @@ def test_engine_error_is_result_with_code_only():
 
     rig = run(go())
     (body,) = rig.sink.sent
-    assert "secret" not in body and json.loads(body)["error"] == {"code": "BACKEND_ERROR"}
+    assert "secret" not in body and json.loads(body)["error"]["code"] == "INFERENCE_FAILED"
 
 
 def failed_lines(caplog):
@@ -243,7 +277,7 @@ def test_engine_error_reason_goes_to_log_only(caplog):
 
     rig = run(go())
     (body,) = rig.sink.sent
-    assert "429" not in body and json.loads(body)["error"] == {"code": "BACKEND_UNAVAILABLE"}
+    assert "429" not in body and json.loads(body)["error"]["code"] == "MODEL_UNAVAILABLE"
     (line,) = failed_lines(caplog)
     assert line["code"] == "BACKEND_UNAVAILABLE" and line["reason"] == "http_429"
 
@@ -360,7 +394,7 @@ def test_one_engine_start_failure_does_not_block_other_queue():
         return rig
 
     rig = run(go())
-    assert [r["request_id"] for r in rig.results()] == ["r-2"]
+    assert [r["request_id"] for r in rig.results()] == [rid("r-2")]
     assert rig.sources["jeff"].received_count == {}
 
 
@@ -412,8 +446,7 @@ def test_outside_cancel_blocks_engine_before_slot_release():
         rig = Rig(llm_delay=60)
         executor = Executor(rig.registry, node_id="n1", model_slot_wait_s=0.05)
         await rig.supervisor.start_all()
-        from ai_worker.schemas.v1 import V1Codec as C
-        req = C("llm").decode(json.dumps(llm_msg()))
+        req = make_codec("llm").decode(json.dumps(llm_msg()))
         task = asyncio.create_task(executor.run(req, deadline=asyncio.get_running_loop().time() + 1e6))
         await until(lambda: rig.llm.invoked)
         task.cancel()
@@ -511,15 +544,15 @@ def test_run_cancelled_during_start_cleans_up():
     assert all(e.state.state is State.STOPPED for e in rig.registry)
 
 
-def test_slot_wait_past_deadline_answers_timeout_not_release():
-    """슬롯을 기다리다 기한이 지나면 되돌리지 않고 TIMEOUT으로 답한다 (Codex 14-1)."""
+def test_slot_wait_past_deadline_answers_expired_not_release():
+    """슬롯을 기다리다 기한이 지나면 되돌리지 않고 EXPIRED_REQUEST로 답한다 (Codex 14-1)."""
     async def go():
         rig = Rig(llm_delay=1.0, llm_slots=1)
         rig.lanes[0]._executor._slot_wait = 5.0
-        put(rig.sources["llm"], llm_msg(request_id="a"))
+        put(rig.sources["llm"], llm_msg(request_id=rid("a")))
         task = asyncio.create_task(rig.node.run())
         await until(lambda: rig.llm.invoked)  # a가 슬롯을 먼저 잡은 뒤에 b를 넣는다 (순서 고정)
-        put(rig.sources["llm"], llm_msg(request_id="b", expires_at=NOW + 0.3))
+        put(rig.sources["llm"], llm_msg(request_id=rid("b"), expires_at=EXP - 29))
         await until(lambda: len(rig.sink.sent) == 2)
         rig.node.stopping.set()
         await asyncio.wait_for(task, 5)
@@ -527,7 +560,7 @@ def test_slot_wait_past_deadline_answers_timeout_not_release():
 
     rig = run(go())
     by_id = {r["request_id"]: r for r in rig.results()}
-    assert by_id["b"]["error"] == {"code": "TIMEOUT"} and rig.sources["llm"].released == []
+    assert by_id[rid("b")]["error"]["code"] == "EXPIRED_REQUEST" and rig.sources["llm"].released == []
 
 
 def test_queue_only_runs_its_promised_models():
@@ -541,4 +574,4 @@ def test_queue_only_runs_its_promised_models():
 
     rig = run(go())
     (result,) = rig.results()
-    assert result["error"] == {"code": "MODEL_NOT_SERVED"} and not rig.llm.invoked
+    assert result["error"]["code"] == "UNSUPPORTED_MODEL" and not rig.llm.invoked

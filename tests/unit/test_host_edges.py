@@ -11,8 +11,7 @@ from ai_worker.host import ipc
 from ai_worker.host.child_main import Child
 from ai_worker.host.proxy import Connection
 from ai_worker.schemas.internal import LlmRequest
-from ai_worker.schemas.v1 import V1Codec
-from tests.unit.test_v1_codec import llm_msg
+from tests.unit.test_v1_codec import llm_msg, codec as make_codec
 
 
 class StuckStdin:
@@ -59,7 +58,7 @@ class FakeProcess:
 
 
 def llm_request():
-    req = V1Codec("llm").decode(json.dumps(llm_msg(model="echo")))
+    req = make_codec("llm").decode(json.dumps(llm_msg(model="echo")))
     assert isinstance(req, LlmRequest)
     return req
 

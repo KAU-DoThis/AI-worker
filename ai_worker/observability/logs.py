@@ -25,7 +25,7 @@ WORKER_REASONS = frozenset({
     "bad_orders", "bad_output", "bad_response", "compressed_response", "jeff_failed", "reserved_option",
     "response_too_large", "unexpected_result", "unknown_option", "closed", "connection", "not_loaded", "not_ready",
     "stale_generation", "stop_failed", "exited", "bad_options", "jeff_rejected", "media_not_allowed", "too_many_choices",
-    "model_not_served", "oom", "engine_starting", "engine_ready", "engine_blocked", "engine_stopped",
+    "model_not_served", "oom", "feature_not_supported", "engine_starting", "engine_ready", "engine_blocked", "engine_stopped",
 })
 _STATUS_RE = re.compile(r"(?:http|vllm)_[1-5][0-9][0-9]")  # HTTP 상태 번호 (원격 서버·vLLM)
 # 큐(SQS)·자격 증명 오류 코드. 이 밖의 AWS 코드는 aws_other

@@ -76,7 +76,8 @@ class EchoEngine:
                 continue
 
     async def generate(self, model: str, messages: Sequence[Mapping[str, Any]], options: Mapping[str, Any],
-                       *, budget_s: float) -> LlmResponse:
+                       *, budget_s: float, tools: Sequence[Mapping[str, Any]] = (),
+                       schema: Mapping[str, Any] | None = None) -> LlmResponse:
         await self._work()
         if self._fail:
             raise self._failures[self._fail](self._fail_reason)

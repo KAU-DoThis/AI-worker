@@ -44,8 +44,10 @@ class JeffRequest:
 class LlmRequest:
     meta: RequestMeta
     model: str
-    messages: tuple[Mapping[str, Any], ...]                   # 메시지 내부 칸은 보존
-    options: Mapping[str, Any] = field(default_factory=dict)  # temperature·tools 등 전부 (D4)
+    messages: tuple[Mapping[str, Any], ...]                   # 프로토콜 표준 모양 (엔진 모양으로는 백엔드가 바꿈)
+    options: Mapping[str, Any] = field(default_factory=dict)  # temperature·max_tokens·top_p
+    tools: tuple[Mapping[str, Any], ...] = ()                 # {name, description, parameters}
+    schema: Mapping[str, Any] | None = None                   # 구조화 출력의 JSON Schema
 
     kind: TaskKind = field(default=LLM, init=False)
 
@@ -60,7 +62,7 @@ class JeffScore:
 
 @dataclass(frozen=True, slots=True)
 class LlmResponse:
-    response: Mapping[str, Any]  # 엔진 응답 그대로, tool_calls 포함 (D5)
+    response: Mapping[str, Any]  # 표준 결과 {content, tool_calls, finish_reason, structured_output} (D55)
 
 
 InferenceOutput = JeffScore | LlmResponse
@@ -91,7 +93,9 @@ InferenceResult = Success | Failure
 
 @dataclass(frozen=True, slots=True)
 class FormatError:
-    """확인된 형식 오류 (DESIGN 7.6). reason은 고정 문구, 요청 내용을 담지 않는다."""
+    """확인된 형식 오류 (DESIGN 7.6). reason은 고정 문구, 요청 내용을 담지 않는다.
+    request_id = 답해도 되는 요청일 때만 (ID와 reply_to를 둘 다 믿을 수 있음). None이면 답하지 않는다."""
 
     reason: str
     request_id: str | None = None
+    code: ErrorCode = ErrorCode.BAD_REQUEST

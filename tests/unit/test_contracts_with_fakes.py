@@ -16,12 +16,11 @@ from ai_worker.contracts.transport import MessageCodec, RequestSource, ResultSin
 from ai_worker.exceptions import BackendUnavailable, InferenceTimeout, WorkerError
 from ai_worker.schemas.errors import ErrorCode
 from ai_worker.schemas.internal import Failure, FormatError, JeffRequest, JeffScore, LlmResponse, Success
-from ai_worker.schemas.v1 import V1Codec
 from tests.fakes.engines import FakeJeffEngine, FakeLlmEngine
 from tests.fakes.gpu import FakeGpuProbe
 from tests.fakes.handle import FakeEngineHandle
 from tests.fakes.transport import FakeRequestSource, FakeResultSink, SendFailed, UnknownReceipt
-from tests.unit.test_v1_codec import jeff_msg, llm_msg
+from tests.unit.test_v1_codec import jeff_msg, llm_msg, codec as make_codec, rid
 
 
 def conforms(obj, protocol) -> bool:
@@ -43,7 +42,7 @@ def test_fakes_follow_contracts():
     assert conforms(FakeRequestSource(), RequestSource)
     assert conforms(FakeResultSink(), ResultSink)
     assert conforms(FakeGpuProbe(), GpuProbe)
-    assert conforms(V1Codec("jeff"), MessageCodec)
+    assert conforms(make_codec("jeff"), MessageCodec)
 
 
 async def run_one(codec, engine, body: str, node_id="node-a"):
@@ -63,8 +62,8 @@ async def run_one(codec, engine, body: str, node_id="node-a"):
 
 def test_jeff_request_to_result():
     engine = FakeJeffEngine(answer=JeffScore({"slm": 0.83, "ask": 0.17}))
-    codec = V1Codec("jeff")
-    result = asyncio.run(run_one(codec, engine, json.dumps(jeff_msg(expires_at=time.time() + 10))))
+    codec = make_codec("jeff")
+    result = asyncio.run(run_one(codec, engine, json.dumps(jeff_msg(expires_at=int(time.time()) + 10))))
     assert isinstance(result, Success) and result.output.probabilities == {"slm": 0.83, "ask": 0.17}
     call = engine.calls[0]
     assert [c.id for c in call["choices"]] == ["slm", "ask"] and call["instructions"] == "지시문"
@@ -74,18 +73,18 @@ def test_jeff_request_to_result():
 
 def test_llm_engine_error_becomes_retryable_failure():
     engine = FakeLlmEngine(answer=BackendUnavailable("down"))
-    codec = V1Codec("llm")
-    result = asyncio.run(run_one(codec, engine, json.dumps(llm_msg(expires_at=time.time() + 10))))
-    assert result == Failure("r-2", "node-a", ErrorCode.BACKEND_UNAVAILABLE, "Qwen/Qwen3-8B", result.expires_at)
+    codec = make_codec("llm")
+    result = asyncio.run(run_one(codec, engine, json.dumps(llm_msg(expires_at=int(time.time()) + 10))))
+    assert result == Failure(rid("r-2"), "node-a", ErrorCode.BACKEND_UNAVAILABLE, "Qwen/Qwen3-8B", result.expires_at)
     out = json.loads(codec.encode(result))
-    assert out["retryable"] is True and "down" not in json.dumps(out)  # 예외 원문은 결과에 안 실림
+    assert out["error"]["retryable"] is True and "down" not in json.dumps(out)  # 예외 원문은 결과에 안 실림
 
 
 def test_format_error_with_id_becomes_bad_request():
-    codec = V1Codec("jeff")
-    result = asyncio.run(run_one(codec, FakeJeffEngine(), json.dumps(jeff_msg(task="llm"))))
-    assert result == Failure("r-1", "node-a", ErrorCode.BAD_REQUEST)
-    assert json.loads(codec.encode(result))["retryable"] is False
+    codec = make_codec("jeff")
+    result = asyncio.run(run_one(codec, FakeJeffEngine(), json.dumps(jeff_msg(task=None))))
+    assert result == Failure(rid("r-1"), "node-a", ErrorCode.BAD_REQUEST)
+    assert json.loads(codec.encode(result))["error"]["retryable"] is False
 
 
 def test_handle_generations_and_timeout():
@@ -95,7 +94,7 @@ def test_handle_generations_and_timeout():
         handle.on_exit(notices.append)
         g1 = await handle.start()
         await handle.wait_ready(g1, deadline=time.monotonic() + 1)
-        req = V1Codec("llm").decode(json.dumps(llm_msg()))
+        req = make_codec("llm").decode(json.dumps(llm_msg()))
         try:
             await handle.invoke(g1, req, deadline=time.monotonic() + 0.01)
         except InferenceTimeout as error:
@@ -162,7 +161,7 @@ def test_crash_fails_waiting_call_and_notifies_once():
         notices: list[ExitNotice] = []
         handle.on_exit(notices.append)
         g1 = await handle.start()
-        req = V1Codec("llm").decode(json.dumps(llm_msg()))
+        req = make_codec("llm").decode(json.dumps(llm_msg()))
         call = asyncio.create_task(handle.invoke(g1, req, deadline=time.monotonic() + 10))
         await asyncio.sleep(0.01)
         handle.crash(exit_code=9)

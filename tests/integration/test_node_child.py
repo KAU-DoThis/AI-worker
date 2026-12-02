@@ -16,9 +16,8 @@ from ai_worker.core.models.supervisor import Supervisor
 from ai_worker.core.processing.executor import Executor
 from ai_worker.core.processing.lane import Lane
 from ai_worker.core.runtime.node import WorkerNode
-from ai_worker.schemas.v1 import V1Codec
 from tests.fakes.transport import FakeRequestSource, FakeResultSink
-from tests.unit.test_v1_codec import EXP, jeff_msg, llm_msg
+from tests.unit.test_v1_codec import EXP, jeff_msg, llm_msg, codec as make_codec, rid
 
 pytestmark = pytest.mark.integration
 NOW = EXP - 30
@@ -45,7 +44,7 @@ def build(cfg):
     executor = Executor(registry, node_id=cfg.node_id, model_slot_wait_s=0.5)
     sources = {q.name: FakeRequestSource() for q in cfg.queues}
     sink = FakeResultSink()
-    lanes = [Lane(q, source=sources[q.name], sink=sink, codec=V1Codec(q.task), executor=executor,
+    lanes = [Lane(q, source=sources[q.name], sink=sink, codec=make_codec(q.task), executor=executor,
                   engines=[registry.get(m, q.task).state for m in q.models], node_id=cfg.node_id,
                   visibility_s=cfg.visibility_s, clock=lambda: NOW) for q in cfg.queues]
     node = WorkerNode(node_id=cfg.node_id, supervisor=Supervisor(registry), registry=registry, lanes=lanes, shutdown_grace_s=5)
@@ -74,8 +73,8 @@ def test_node_round_trips_llm_and_jeff_through_child_processes():
     ok, sources, sink, registry = asyncio.run(go())
     assert ok
     by_id = {json.loads(b)["request_id"]: json.loads(b) for b in sink.sent}
-    assert by_id["r-2"]["ok"] and by_id["r-2"]["model"] == "echo-llm"
-    assert by_id["r-1"]["ok"] and set(by_id["r-1"]["result"]["probabilities"]) == {"slm", "ask"}
+    assert by_id[rid("r-2")]["ok"]
+    assert by_id[rid("r-1")]["ok"] and set(by_id[rid("r-1")]["result"]["probabilities"]) == {"slm", "ask"}
     assert sources["llm"].deleted and sources["jeff"].deleted
     assert all(e.state.state.value == "stopped" for e in registry)  # 정상 종료 뒤 엔진도 내려감
 
@@ -88,7 +87,7 @@ def test_llm_engine_crash_fails_call_and_jeff_keeps_working():
         await until(lambda: sink.sent, 30)
         sources["jeff"].put(json.dumps(jeff_msg(model="echo-jeff")))
         await until(lambda: len(sink.sent) == 2, 30)
-        sources["llm"].put(json.dumps(llm_msg(model="echo-llm", request_id="r-9")))
+        sources["llm"].put(json.dumps(llm_msg(model="echo-llm", request_id=rid("r-9"))))
         await asyncio.sleep(0.5)
         node.stopping.set()
         await asyncio.wait_for(task, 30)
@@ -96,6 +95,6 @@ def test_llm_engine_crash_fails_call_and_jeff_keeps_working():
 
     sources, sink, registry = asyncio.run(go())
     results = [json.loads(b) for b in sink.sent]
-    assert results[0]["error"] == {"code": "BACKEND_UNAVAILABLE"} and results[0]["retryable"] is True
-    assert results[1]["ok"] and results[1]["request_id"] == "r-1"
+    assert results[0]["error"]["code"] == "MODEL_UNAVAILABLE" and results[0]["error"]["retryable"] is True
+    assert results[1]["ok"] and results[1]["request_id"] == rid("r-1")
     assert [m for m, _ in sources["llm"].visible] == ["m2"]  # 죽은 엔진의 큐는 더 받지 않음 (메시지는 큐에 남음)

@@ -11,7 +11,7 @@ import pytest
 httpx = pytest.importorskip("httpx")
 
 from ai_worker.contracts.inference import LlmEngine  # noqa: E402
-from ai_worker.exceptions import BackendError, BackendUnavailable, InferenceTimeout  # noqa: E402
+from ai_worker.exceptions import BackendError, BackendUnavailable, InferenceTimeout, UnsupportedFeature  # noqa: E402
 from ai_worker.inference.llm.ollama_backend import OllamaBackend  # noqa: E402
 from ai_worker.inference.llm.openai_backend import OpenAiBackend  # noqa: E402
 from tests.unit.llm_helpers import MESSAGES, SECRET, assert_clean  # noqa: E402
@@ -95,22 +95,145 @@ def call(backend, options=None, budget_s=5.0, messages=MESSAGES):
 
 # ---------- 정상 경로 ----------
 
-def test_options_go_to_body_only_and_raw_response_kept(kind):
-    factory, reply, url = BACKENDS[kind]
-    server = Server(reply_with(reply))
-    backend = factory(server)
-    options = {"vendor_knob": 7, "extra_headers": {"Authorization": "x"}, "base_url": "http://evil.test",
-               "tools": [{"type": "function"}]}
-    out = call(backend, options)
+OPTIONS = {"temperature": 0.2, "max_tokens": 64, "top_p": 1}
+TOOL = {"name": "move", "description": "옮기기", "parameters": {"type": "object"}}
+SCHEMA = {"type": "object", "properties": {"code": {"type": "string"}}}
+HISTORY = [{"role": "user", "content": "옮겨"},
+           {"role": "assistant", "content": None, "tool_calls": [{"id": "t0", "name": "move", "arguments": {"a": 1}}]},
+           {"role": "tool", "tool_call_id": "t0", "content": "ok"}]
+
+
+def chat(backend, messages=MESSAGES, **kw):
+    return run(backend.generate("m", messages, OPTIONS, budget_s=5.0, **kw)).response
+
+
+def test_request_goes_to_body_only(kind):
+    backend, server, _, url = build(kind, reply_with(BACKENDS[kind][1]))
+    call(backend, {"temperature": 0.2, "base_url": "http://evil.test"})
     request = server.requests[0]
     body = json.loads(request.content)
-    assert str(request.url) == url                               # 설정의 주소 그대로
-    assert body["model"] == "m" and body["messages"] == MESSAGES
-    assert body["vendor_knob"] == 7 and body["base_url"] == "http://evil.test"   # 본문 데이터일 뿐
-    assert body["extra_headers"] == {"Authorization": "x"}
-    assert "x" != request.headers.get("authorization")
-    assert request.headers["accept-encoding"] == "identity"
-    assert out.response == reply                                  # 정의 밖 칸·null·tool_calls 그대로
+    assert str(request.url) == url and body["model"] == "m" and body["messages"] == MESSAGES
+    assert "x" != request.headers.get("authorization") and request.headers["accept-encoding"] == "identity"
+
+
+def test_tool_call_becomes_standard_result(kind):
+    backend, _, _, _ = build(kind, reply_with(BACKENDS[kind][1]))
+    out = chat(backend, tools=[TOOL])
+    (made,) = out["tool_calls"]
+    assert made["name"] == "move" and made["arguments"] == {"a": 1} and made["id"]
+    assert out == {"content": None, "tool_calls": [made], "finish_reason": "tool_calls", "structured_output": None}
+
+
+def test_openai_request_shape():
+    server = Server(reply_with(OPENAI_REPLY))
+    chat(openai_backend(server), HISTORY, tools=[TOOL])
+    body = json.loads(server.requests[0].content)
+    assert body["tools"] == [{"type": "function", "function": TOOL}] and "response_format" not in body
+    assert body["messages"][1] == {"role": "assistant", "content": None, "tool_calls": [
+        {"id": "t0", "type": "function", "function": {"name": "move", "arguments": '{"a": 1}'}}]}
+    assert body["messages"][2] == HISTORY[2] and {k: body[k] for k in OPTIONS} == OPTIONS
+
+
+def test_ollama_request_shape():
+    server = Server(reply_with(OLLAMA_REPLY))
+    chat(ollama_backend(server, extra_body={"think": False, "options": {"num_ctx": 8192}}), HISTORY, tools=[TOOL])
+    body = json.loads(server.requests[0].content)
+    assert body["options"] == {"num_ctx": 8192, "temperature": 0.2, "num_predict": 64, "top_p": 1}
+    assert body["think"] is False and body["stream"] is False
+    assert body["messages"][1] == {"role": "assistant", "content": "", "tool_calls": [
+        {"function": {"name": "move", "arguments": {"a": 1}}}]}
+    assert body["messages"][2] == {"role": "tool", "content": "ok", "tool_name": "move"}
+
+
+def reply_text(kind, content, reason="stop", calls=None):
+    message = {"role": "assistant", "content": content, **({"tool_calls": calls} if calls else {})}
+    return ({"choices": [{"message": message, "finish_reason": reason}]} if kind == "openai"
+            else {"message": message, "done": True, "done_reason": reason})
+
+
+def test_plain_and_length(kind):
+    backend, _, _, _ = build(kind, reply_with(reply_text(kind, "안녕")))
+    assert chat(backend) == {"content": "안녕", "tool_calls": [], "finish_reason": "stop", "structured_output": None}
+    backend, _, _, _ = build(kind, reply_with(reply_text(kind, '{"code": "CA', "length")))
+    assert chat(backend, schema=SCHEMA) == {"content": '{"code": "CA', "tool_calls": [], "finish_reason": "length",
+                                            "structured_output": None}
+
+
+def test_structured_output(kind):
+    backend, server, _, _ = build(kind, reply_with(reply_text(kind, '{"code": "CAFE"}')))
+    assert chat(backend, schema=SCHEMA) == {"content": None, "tool_calls": [], "finish_reason": "stop",
+                                            "structured_output": {"code": "CAFE"}}
+    body = json.loads(server.requests[0].content)
+    assert (body["response_format"] == {"type": "json_schema", "json_schema": {"name": "result", "schema": SCHEMA}}
+            if kind == "openai" else body["format"] == SCHEMA)
+
+
+@pytest.mark.parametrize("content", [None, "", "텍스트", "[1]", '{"a": NaN}', '{"a": 1, "a": 2}', '{"a": "\\ud800"}',
+                                     '{"a": ' + "[" * 60 + "]" * 60 + "}"])
+def test_bad_structured_output_is_refused(kind, content):
+    backend, _, _, _ = build(kind, reply_with(reply_text(kind, content)))
+    with pytest.raises(BackendError) as info:
+        chat(backend, schema=SCHEMA)
+    assert str(info.value) == "bad_output"
+
+
+@pytest.mark.parametrize("content", [None, "", " \n"])
+def test_empty_answer_is_refused(kind, content):
+    backend, _, _, _ = build(kind, reply_with(reply_text(kind, content)))
+    with pytest.raises(BackendError):
+        chat(backend)
+
+
+@pytest.mark.parametrize("arguments", ["{broken", "[1]", None, 3])
+def test_unparsable_tool_arguments_are_refused(kind, arguments):
+    calls = [{"id": "t1", "function": {"name": "move", "arguments": arguments}}]
+    backend, _, _, _ = build(kind, reply_with(reply_text(kind, None, "tool_calls", calls)))
+    with pytest.raises(BackendError) as info:
+        chat(backend, tools=[TOOL])
+    assert str(info.value) == "bad_output"
+
+
+@pytest.mark.parametrize("engine_id", ["t0", "0", "", None, "a b", "x" * 200])
+def test_unusable_tool_call_id_is_replaced(engine_id):
+    """t0은 앞 대화에서 쓴 ID. 같은 답 안에서 겹치는 것도 새로 만든다."""
+    one = {"id": engine_id, "function": {"name": "move", "arguments": "{}"}}
+    backend, _, _, _ = build("openai", reply_with(reply_text("openai", None, "tool_calls", [one, one])))
+    ids = [c["id"] for c in chat(backend, HISTORY, tools=[TOOL])["tool_calls"]]
+    assert len(set(ids)) == 2 and not {"t0", engine_id} & set(ids)
+
+
+def test_unknown_finish_reason_is_refused(kind):
+    backend, _, _, _ = build(kind, reply_with(reply_text(kind, "x", "content_filter")))
+    with pytest.raises(BackendError):
+        chat(backend)
+
+
+@pytest.mark.parametrize("features, kw", [([], {"tools": [TOOL]}), (["tools"], {"schema": SCHEMA}),
+                                          (["json_schema"], {"tools": [TOOL]})])
+def test_feature_off_by_setting_sends_nothing(kind, features, kw):
+    backend, server, _, _ = build(kind, reply_with({}), features=features)
+    with pytest.raises(UnsupportedFeature):
+        chat(backend, **kw)
+    assert server.requests == []
+
+
+@pytest.mark.parametrize("extra", [{"model": "x"}, {"messages": []}, {"stream": True}, {"tools": []},
+                                   {"temperature": 0}, {"response_format": {}}, "text"])
+def test_extra_body_cannot_override_request(kind, extra):
+    with pytest.raises(ValueError):
+        build(kind, reply_with({}), extra_body=extra)
+
+
+def test_extra_body_is_sent_every_time():
+    server = Server(reply_with(reply_text("openai", "ok")))
+    chat(openai_backend(server, extra_body={"chat_template_kwargs": {"enable_thinking": False}}))
+    assert json.loads(server.requests[0].content)["chat_template_kwargs"] == {"enable_thinking": False}
+
+
+@pytest.mark.parametrize("features", ["tools", ["web"], [1]])
+def test_bad_features_setting(kind, features):
+    with pytest.raises(ValueError):
+        build(kind, reply_with({}), features=features)
 
 
 def test_openai_key_only_in_header():
@@ -124,13 +247,6 @@ def test_openai_without_key_sends_no_auth_header():
     server = Server(reply_with(OPENAI_REPLY))
     call(OpenAiBackend(base_url="http://llm.test/v1", transport=httpx.MockTransport(server)))
     assert "authorization" not in server.requests[0].headers
-
-
-def test_ollama_specifics():
-    server = Server(reply_with(OLLAMA_REPLY))
-    call(ollama_backend(server), {"options": {"temperature": 0.2}, "think": False})
-    body = json.loads(server.requests[0].content)
-    assert body["stream"] is False and body["options"] == {"temperature": 0.2} and body["think"] is False
 
 
 def test_image_path_is_sent_as_text_not_file(kind, tmp_path):
@@ -270,12 +386,6 @@ def test_unsendable_response_is_backend_error(kind, raw):
     with pytest.raises(BackendError) as info:
         call(backend)
     assert str(info.value) == "bad_response"
-
-
-def test_depth_64_is_accepted(kind):
-    raw = b'{"x": ' + b"[" * 63 + b"]" * 63 + b"}"    # 바깥 객체 1 + 배열 63 = 64단
-    backend, _, _, _ = build(kind, reply_with(raw))
-    assert call(backend).response["x"] is not None
 
 
 def test_backends_follow_llm_contract():

@@ -18,6 +18,7 @@ from ai_worker.exceptions import (
     BadRequest,
     InferenceTimeout,
     ModelNotServed,
+    UnsupportedFeature,
     WorkerError,
 )
 from ai_worker.host import ipc
@@ -29,6 +30,7 @@ _ERRORS: dict[ErrorCode, type[WorkerError]] = {
     ErrorCode.MODEL_NOT_SERVED: ModelNotServed,
     ErrorCode.BAD_REQUEST: BadRequest,
     ErrorCode.BACKEND_ERROR: BackendError,
+    ErrorCode.UNSUPPORTED_FEATURE: UnsupportedFeature,
 }
 
 
@@ -41,7 +43,8 @@ def request_to_call(request: InferenceRequest) -> tuple[str, dict[str, Any]]:
             "instructions": request.instructions, "options": dict(request.options),
         }
     return "generate", {"model": request.model, "messages": [dict(m) for m in request.messages],
-                        "options": dict(request.options)}
+                        "options": dict(request.options), "tools": [dict(t) for t in request.tools],
+                        "schema": None if request.schema is None else dict(request.schema)}
 
 
 def output_from(method: str, output: dict[str, Any]) -> InferenceOutput:
@@ -234,7 +237,7 @@ class Connection:
         if isinstance(reply, ipc.Error):
             if reply.code is ErrorCode.TIMEOUT:
                 raise InferenceTimeout(stopped=reply.stopped)
-            raise _ERRORS[reply.code](reply.reason or reply.code.value)
+            raise _ERRORS.get(reply.code, BackendError)(reply.reason or reply.code.value)
         return output_from(method, reply.output)
 
     async def _cancel(self, call_id: int) -> bool:
