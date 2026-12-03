@@ -22,6 +22,7 @@ class ModelEntry:
     state: EngineState
     slots: Slots
     load_timeout_s: float
+    remote: bool = False  # 워커 밖 서버를 부르는 모델 (D58)
 
 
 class Registry:

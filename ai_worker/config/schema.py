@@ -22,6 +22,7 @@ BACKEND_TASK = {
     "llm.ollama": "llm",
     "debug.echo": "llm",
 }
+REMOTE_BACKENDS = frozenset({"llm.openai", "llm.ollama"})  # 워커 밖 서버를 부르는 백엔드 (D58)
 _NAME_RE = re.compile(r"[A-Za-z0-9._:/-]{1,128}")  # v1 코덱의 모델 이름 규칙과 같다
 _NODE_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}")  # v1 결과 봉투의 node_id 규칙과 같다 ('/' 없음, Codex 14-2)
 _ENV_RE = re.compile(r"[A-Z_][A-Z0-9_]{0,63}")
@@ -48,6 +49,10 @@ class ModelConfig:
     @property
     def task(self) -> str:
         return BACKEND_TASK[self.backend]
+
+    @property
+    def remote(self) -> bool:
+        return self.backend in REMOTE_BACKENDS
 
 
 @dataclass(frozen=True, slots=True)

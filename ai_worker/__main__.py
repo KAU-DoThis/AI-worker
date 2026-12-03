@@ -38,7 +38,8 @@ def build_registry(config: NodeConfig, secrets) -> Registry:
         handle = ChildEngineHandle(python=model.python,
                                    spec={"name": model.name, "backend": model.backend, "settings": settings})
         entries.append(ModelEntry(name=model.name, task=model.task, handle=handle, state=EngineState(model.name),
-                                  slots=Slots(model.max_concurrency), load_timeout_s=model.load_timeout_s))
+                                  slots=Slots(model.max_concurrency), load_timeout_s=model.load_timeout_s,
+                                  remote=model.remote))
     return Registry(entries)
 
 

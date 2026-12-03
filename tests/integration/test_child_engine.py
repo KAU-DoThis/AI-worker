@@ -122,7 +122,8 @@ def test_timeout_without_confirmed_stop():
         await h.stop(g, deadline=time.monotonic() + 1)   # 안 멈추는 자식 → 기한 뒤 강제 종료
         return info.value
 
-    assert run(scenario()).stopped is False
+    error = run(scenario())
+    assert error.stopped is False and error.answered is False
 
 
 def test_crash_fails_only_that_generation_and_restart_works():
@@ -285,7 +286,8 @@ def test_late_timeout_keeps_engine_stop_answer():
         await h.stop(g, deadline=soon())
         return info.value
 
-    assert run(scenario()).stopped is False
+    error = run(scenario())
+    assert error.stopped is False and error.answered is True
 
 
 def test_cancel_of_remote_like_engine_is_not_a_stop():
@@ -298,7 +300,8 @@ def test_cancel_of_remote_like_engine_is_not_a_stop():
         await h.stop(g, deadline=soon())
         return info.value
 
-    assert run(scenario()).stopped is False
+    error = run(scenario())
+    assert error.stopped is False and error.answered is True
 
 
 def test_http_backends_declare_cancel_does_not_stop_remote():

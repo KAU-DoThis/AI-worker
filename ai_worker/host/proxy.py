@@ -146,23 +146,27 @@ class Connection:
             self.fatal = message.code
             return False
         elif isinstance(message, ipc.Cancelled):
-            self._ack(message.id, message.stopped)
+            self._ack(message.id, message.stopped, answered=True)
         else:  # Result | Error
             future = self._pending.pop(message.id, None)
             if future is not None and not future.done():
                 future.set_result(message)
-            elif isinstance(message, ipc.Result):
-                self._ack(message.id, True)  # 기한 뒤 성공: 엔진이 일을 끝냈다. 내용은 버림
-            elif message.code is ErrorCode.TIMEOUT:
-                self._ack(message.id, message.stopped)  # 늦은 TIMEOUT: 엔진이 말한 중단 여부를 그대로
             else:
-                self._ack(message.id, self.cancel_stops_work)  # 늦은 그 밖의 오류: 원격이면 서버가 계속할 수 있다
+                self._ack(message.id, self._late_stopped(message), answered=True)
         return True
 
-    def _ack(self, call_id: int, stopped: bool) -> None:
+    def _late_stopped(self, message: ipc.Result | ipc.Error) -> bool:
+        """기한 뒤에 온 답으로 본 중단 여부. 내용은 버린다."""
+        if isinstance(message, ipc.Result):
+            return True  # 엔진이 일을 끝냈다
+        if message.code is ErrorCode.TIMEOUT:
+            return message.stopped  # 엔진이 말한 중단 여부를 그대로
+        return self.cancel_stops_work  # 그 밖의 오류: 원격이면 서버가 계속할 수 있다
+
+    def _ack(self, call_id: int, stopped: bool, *, answered: bool = False) -> None:
         ack = self._cancel_acks.get(call_id)
         if ack is not None and not ack.done():
-            ack.set_result(stopped)
+            ack.set_result((stopped, answered))
 
     # ---- 닫기 ----
     def close(self, *, kill: bool = False) -> None:
@@ -231,31 +235,36 @@ class Connection:
                 reply = await asyncio.wait_for(asyncio.shield(future), timeout=max(0.0, deadline - time.monotonic()))
             except TimeoutError:
                 self._pending.pop(call_id, None)
-                raise InferenceTimeout(stopped=await self._cancel(call_id)) from None
+                if future.done() and not future.cancelled() and future.exception() is None:
+                    # 기한이 끝나 깨어나는 사이 답이 왔다: 자식은 일을 끝내 cancel에 또 답하지 않는다 (Codex 21)
+                    stopped, answered = self._late_stopped(future.result()), True
+                else:
+                    stopped, answered = await self._cancel(call_id)
+                raise InferenceTimeout(stopped=stopped, answered=answered) from None
         finally:
             self._pending.pop(call_id, None)
         if isinstance(reply, ipc.Error):
             if reply.code is ErrorCode.TIMEOUT:
-                raise InferenceTimeout(stopped=reply.stopped)
+                raise InferenceTimeout(stopped=reply.stopped, answered=True)
             raise _ERRORS.get(reply.code, BackendError)(reply.reason or reply.code.value)
         return output_from(method, reply.output)
 
-    async def _cancel(self, call_id: int) -> bool:
-        """stopped 판정 (DESIGN 7.3): True는 다음 경우만 —
+    async def _cancel(self, call_id: int) -> tuple[bool, bool]:
+        """(stopped, answered). answered = 자식이 답했는가. stopped 판정 (DESIGN 7.3): True는 다음 경우만 —
         자식이 cancelled(stopped=true)로 답함 / 기한 뒤 성공 결과가 옴 / 프로세스 종료를 확인했고 엔진이 그걸 보장함.
         그 밖(답 없음, 원격 엔진, 늦은 TIMEOUT stopped=false, 늦은 오류인데 원격)은 False."""
-        ack: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        ack: asyncio.Future[tuple[bool, bool]] = asyncio.get_running_loop().create_future()
         self._cancel_acks[call_id] = ack
         try:
             if self.closed.is_set():
-                return await self._stopped_by_exit()
+                return await self._stopped_by_exit(), False
             try:
                 await self.send({"t": "cancel", "id": call_id}, time.monotonic() + self._grace)
             except BackendUnavailable:
-                return await self._stopped_by_exit()
+                return await self._stopped_by_exit(), False
             try:
                 return await asyncio.wait_for(ack, timeout=self._grace)
             except TimeoutError:
-                return False
+                return False, False
         finally:
             self._cancel_acks.pop(call_id, None)

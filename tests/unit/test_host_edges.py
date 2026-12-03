@@ -206,7 +206,38 @@ def test_remote_engine_exit_is_not_a_stop():
             await asyncio.wait_for(call, 15)
         return info.value
 
-    assert asyncio.run(scenario()).stopped is False
+    error = asyncio.run(scenario())
+    assert error.stopped is False and error.answered is False
+
+
+@pytest.mark.parametrize("reply, stopped", [
+    ({"t": "result", "id": 1, "output": {"response": {}}}, True),
+    ({"t": "error", "id": 1, "code": "TIMEOUT", "stopped": False}, False),
+    ({"t": "error", "id": 1, "code": "BACKEND_ERROR"}, False),
+])
+def test_reply_arriving_exactly_at_deadline_is_not_lost(monkeypatch, reply, stopped):
+    """기한 타이머가 끝나고 call이 깨어나기 전에 답이 온 경우 (Codex 21)."""
+    original = asyncio.wait_for
+
+    async def scenario():
+        conn, _ = await ready_connection(FakeProcess(OkStdin()), grace=0.3, stops=False)
+
+        async def wait_for(work, timeout):
+            waiting_reply = 1 in conn._pending and 1 not in conn._cancel_acks and isinstance(work, asyncio.Future)
+            try:
+                return await original(work, timeout)
+            except TimeoutError:
+                if waiting_reply:
+                    conn._dispatch(ipc.parse_child(ipc.dump(reply)))
+                raise
+
+        monkeypatch.setattr(asyncio, "wait_for", wait_for)
+        with pytest.raises(InferenceTimeout) as info:
+            await conn.call(llm_request(), time.monotonic() + 0.1)
+        return info.value
+
+    error = asyncio.run(scenario())
+    assert error.answered is True and error.stopped is stopped
 
 
 def _child_with(engine, out=None):

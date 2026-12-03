@@ -504,6 +504,45 @@ def test_engine_lost_between_ready_check_and_receive_is_not_received():
     assert times == 1 and rig.sources["llm"].received_count == {}
 
 
+@pytest.mark.parametrize("remote, answered, state", [
+    (True, True, State.READY),      # 원격 + 자식이 답함: 그 요청만 실패
+    (True, False, State.BLOCKED),   # 원격이어도 자식이 답하지 않으면 차단
+    (False, True, State.BLOCKED),   # 내 GPU 엔진은 그대로 차단
+])
+def test_timeout_blocks_remote_only_when_child_is_silent(remote, answered, state):
+    async def go():
+        rig = Rig(llm_out=InferenceTimeout(stopped=False, answered=answered))
+        rig.registry.get("Qwen/Qwen3-8B", "llm").remote = remote
+        put(rig.sources["llm"], llm_msg())
+        task = asyncio.create_task(rig.node.run())
+        await until(lambda: rig.sink.sent)
+        got = rig.state("Qwen/Qwen3-8B", "llm").state
+        rig.node.stopping.set()
+        await asyncio.wait_for(task, 5)
+        return rig.results(), got
+
+    results, got = run(go())
+    assert got is state and results[0]["error"]["code"] == "EXPIRED_REQUEST"
+
+
+def test_remote_timeout_then_next_request_succeeds():
+    async def go():
+        rig = Rig(llm_out=InferenceTimeout(stopped=False, answered=True))
+        rig.registry.get("Qwen/Qwen3-8B", "llm").remote = True
+        put(rig.sources["llm"], llm_msg())
+        task = asyncio.create_task(rig.node.run())
+        await until(lambda: len(rig.sink.sent) == 1)
+        rig.llm.output = LlmResponse({"object": "chat.completion"})
+        put(rig.sources["llm"], llm_msg(request_id=rid("r-9")))
+        await until(lambda: len(rig.sink.sent) == 2)
+        rig.node.stopping.set()
+        await asyncio.wait_for(task, 5)
+        return rig.results()
+
+    first, second = run(go())
+    assert not first["ok"] and second["ok"] and second["request_id"] == rid("r-9")
+
+
 def test_stop_signal_during_engine_start_does_not_wait_for_ready():
     """시작 중 종료 신호: 로드 기한(여기선 60초)까지 기다리지 않는다 (Codex 12-6)."""
     async def go():

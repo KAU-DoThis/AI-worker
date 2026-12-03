@@ -3,6 +3,7 @@
 - 기한(deadline)은 부모 단조 시계의 절대 시각. 슬롯 대기·IPC·추론이 모두 그 안에 든다 (원칙 11).
 - 모델 슬롯을 짧게 기다려도 못 잡으면 RELEASE를 돌려준다 → lane이 메시지를 되돌린다 (7.2-3). 판단이 아니라 '지금 자리가 없다'는 사실.
 - 기한 초과에 중단을 확인 못 했으면(stopped=False) 슬롯 반납보다 먼저 그 세대를 차단한다 (7.3).
+  원격 모델은 자식이 답했으면 차단하지 않는다 (D58).
 - 실패도 결과다. 코드만 싣고 엔진 오류 문구는 버린다 (원칙 12·17). 워커는 재시도하지 않는다.
 """
 from __future__ import annotations
@@ -62,7 +63,9 @@ class Executor:
                     record("engine_blocked", model=entry.name, generation=generation, reason="cancelled")
                 raise
             except InferenceTimeout as error:
-                if not error.stopped and entry.state.block(generation):
+                # 원격 서버는 일을 멈췄는지 알 길이 없다: 자식이 답은 했으면 이 요청만 실패하고 계속 쓴다 (D58)
+                usable = error.stopped or (entry.remote and error.answered)
+                if not usable and entry.state.block(generation):
                     record("engine_blocked", model=entry.name, generation=generation, reason="timeout_not_stopped")
                 return self._fail(request, ErrorCode.EXPIRED_REQUEST)  # 엔진 시간 초과는 늘 요청 기한이다 (D54)
             except WorkerError as error:

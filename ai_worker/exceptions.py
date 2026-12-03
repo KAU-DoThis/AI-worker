@@ -22,13 +22,15 @@ class EngineOutOfMemory(BackendUnavailable):
 
 
 class InferenceTimeout(WorkerError):
-    """처리 중 기한 소진. stopped = 자식의 실제 작업 중단을 확인했는가 (DESIGN 7.3)."""
+    """처리 중 기한 소진. stopped = 자식의 실제 작업 중단을 확인했는가 (DESIGN 7.3).
+    answered = 자식이 이 호출에 답은 했는가 (원격 모델은 stopped를 알 수 없으므로 이걸로 자식이 살아 있는지 본다, D58)."""
 
     code = "TIMEOUT"
 
-    def __init__(self, *, stopped: bool) -> None:
+    def __init__(self, *, stopped: bool, answered: bool = False) -> None:
         super().__init__("stopped" if stopped else "not_stopped")
         self.stopped = stopped
+        self.answered = answered
 
 
 class ModelNotServed(WorkerError):

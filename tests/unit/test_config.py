@@ -36,6 +36,7 @@ def test_parse_ok_and_settings_pass_through():
     c = parse(cfg())
     qwen = c.model("qwen-chat")
     assert qwen.task == "llm" and qwen.max_concurrency == 3
+    assert qwen.remote and not c.model("jeff-fintris").remote
     assert qwen.settings == {"base_url": "https://school/v1", "served_name": "Qwen"}  # 키 이름·공통 칸은 빠짐
     assert c.queues[1].max_inflight == 2 and c.visibility_s == 60
 
