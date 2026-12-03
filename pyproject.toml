@@ -22,7 +22,6 @@ openai = ["httpx>=0.27,<1"]  # openai SDK는 쓰지 않음: OpenAI 호환 API를
 ollama = ["httpx>=0.27,<1"]  # ollama SDK도 쓰지 않음 (D39)
 vllm = ["vllm==0.34.0; sys_platform == 'linux'"]  # 내부 API(OpenAIServingChat)를 쓰므로 고정. vllm_backend.PINNED_VERSION과 같이 바꾼다
 llm = ["ai-worker[openai,ollama]"]
-all = ["ai-worker[sqs,jeff,llm,vllm]"]
 # 개발용 (노드에는 설치하지 않음)
 dev = ["pytest"]
 

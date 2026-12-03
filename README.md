@@ -72,7 +72,7 @@ cp .env.example .env             # 비밀값 (AWS_PROFILE, API 키)
 
 - `node.yaml`, `.env`는 커밋하지 않는다.
 - 키 값은 `.env`에만 적는다. node.yaml에는 `api_key_env: LLM_API_KEY`처럼 **이름만** 적는다 (값을 적으면 설정 오류).
-- 큐에 적은 모델 목록을 이 노드가 전부 갖고 있어야 한다 (DESIGN 7.8).
+- 큐에 적은 모델 중 하나라도 준비되면 그 큐를 받는다. 하나도 없으면 켜진 채 기다린다 (DESIGN 7.8, D57).
 
 ## 실행
 
