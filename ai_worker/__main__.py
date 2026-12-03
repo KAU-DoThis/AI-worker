@@ -15,7 +15,7 @@ from ai_worker.config.loader import load
 from ai_worker.config.schema import ConfigError, NodeConfig
 from ai_worker.core.models.engine_state import EngineState
 from ai_worker.core.models.registry import ModelEntry, Registry
-from ai_worker.core.models.supervisor import StartFailed, Supervisor
+from ai_worker.core.models.supervisor import Supervisor
 from ai_worker.core.processing.executor import Executor
 from ai_worker.core.processing.lane import Lane
 from ai_worker.core.processing.scheduler import Slots
@@ -44,10 +44,14 @@ def build_registry(config: NodeConfig, secrets) -> Registry:
 
 def build_node(config: NodeConfig, registry: Registry, client) -> WorkerNode:
     executor = Executor(registry, node_id=config.node_id, model_slot_wait_s=config.model_slot_wait_s)
-    sink = SqsResultSink(client, config.result_queue_url)
     lanes = []
+    sink = SqsResultSink(client, config.result_queue_url) if config.queues else None
     for queue in config.queues:
-        engines = [registry.get(name, queue.task).state for name in queue.models]
+        here = {entry.name: entry.state for entry in registry}  # 큐에 적혔어도 이 노드에 없는 모델은 뺀다 (D57)
+        engines = [here[name] for name in queue.models if name in here]
+        for name in queue.models:
+            if name not in here:
+                logs.record("model_not_here", queue=queue.name, model=name)
         lanes.append(Lane(queue, source=SqsRequestSource(client, queue.url, visibility_s=config.visibility_s), sink=sink, codec=V1Codec(queue.task, reply_to=config.result_queue_url),
                           executor=executor, engines=engines, node_id=config.node_id,
                           visibility_s=config.visibility_s))
@@ -65,18 +69,19 @@ async def amain(config_path: str, env_path: str | None) -> int:
         if key.startswith("AWS_"):
             os.environ.setdefault(key, value)
     region = config.region or os.environ.get("AWS_REGION")
-    try:
-        client = make_client(region)
-    except ImportError:
-        logs.record("transport_not_installed", reason="pip install -e .[sqs]")
-        return 2
+    client = None  # 볼 큐가 없으면 AWS 설정 없이도 켜진다 (D57)
+    if config.queues:
+        try:
+            client = make_client(region)
+        except ImportError:
+            logs.record("transport_not_installed", reason="pip install -e .[sqs]")
+            return 2
+    else:
+        logs.record("node_waiting", node_id=config.node_id, reason="no_queue")
     node = build_node(config, build_registry(config, secrets), client)
     undo = lifecycle.install(node.stopping, on_second=lambda: os._exit(130))
     try:
         await node.run()
-    except StartFailed as error:
-        logs.record("node_start_failed", node_id=config.node_id, reason=str(error)[:128])
-        return 1
     finally:
         undo()
     return 0

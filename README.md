@@ -59,7 +59,7 @@ python3.12 -m venv .venv-jeff  # Jeff (Python 3.12 이상)
 pip install -e ".[jeff]"
 ```
 
-- Jeff만 / LLM만 / 둘 다 — 깐 엔진만 node.yaml에 적으면 된다. 적힌 엔진이 시작에 실패하면 그 큐만 받지 않고 나머지는 돈다(전부 실패하면 노드가 켜지지 않는다).
+- Jeff만 / LLM만 / 둘 다 — 깐 엔진만 node.yaml에 적으면 된다. 적힌 엔진이 시작에 실패하면 그 큐만 받지 않고 나머지는 돈다(전부 실패해도 노드는 켜진 채 기다린다).
 - Jeff 환경의 torch는 Jeff가 고정한 `torch==2.14.0`과 같은 버전으로 깐다 (다르면 pip가 CPU용으로 바꿔 깐다).
 - `.[jeff]`는 Jeff 라이브러리를 GitHub(firelex/jeff)의 고정 커밋에서 받는다. git이 필요하다.
 

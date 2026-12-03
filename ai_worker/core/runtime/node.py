@@ -1,7 +1,7 @@
 """WorkerNode = 노드 그 자체. 조립된 부품(supervisor·lane)을 엮어 켜기·돌리기·끄기를 지휘한다 (얇게). (6단계)
 
-켜기: 엔진 시작과 lane을 함께 띄운다. lane은 자기 큐의 모델이 전부 준비될 때까지 받지 않는다 (원칙 14).
-      한 엔진이 실패해도 다른 큐는 돈다. 전부 실패하면 StartFailed.
+켜기: 엔진 시작과 lane을 함께 띄운다. lane은 자기 큐의 모델이 하나라도 준비될 때까지 받지 않는다 (원칙 14).
+      한 엔진이 실패해도 다른 큐는 돈다. 엔진이나 큐가 하나도 없어도 종료 신호까지 켜져 있다 (D57).
 끄기(종료 신호): 시작 중이면 시작을 멈추고, 받기 멈춤 → 처리 중인 것만 기다림(shutdown_grace_s) → 엔진 중지.
       못 끝낸 메시지는 지우지 않는다 (원칙 15).
 """
@@ -37,7 +37,7 @@ class WorkerNode:
             if start not in done:  # 종료 신호나 lane 종료: 준비 대기를 멈춘다
                 start.cancel()
                 await asyncio.gather(start, return_exceptions=True)
-            elif start.exception() is not None:  # 전부 실패
+            elif start.exception() is not None:  # 시작 절차 자체의 버그 (엔진 시작 실패는 예외가 아니다)
                 self.stopping.set()
                 start.result()
             await self._serve(loops)
@@ -55,6 +55,9 @@ class WorkerNode:
             record("node_stopped", node_id=self.node_id)
 
     async def _serve(self, loops: list[asyncio.Task[None]]) -> None:
+        if not loops:  # 볼 큐가 없음: 종료 신호까지 켜져 있다 (D57)
+            await self.stopping.wait()
+            return
         done, _ = await asyncio.wait(loops, return_when=asyncio.FIRST_EXCEPTION)
         for task in done:  # 루프가 예외로 끝났으면(버그) 노드를 멈춘다
             if not task.cancelled() and task.exception() is not None:

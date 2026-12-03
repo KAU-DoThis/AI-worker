@@ -18,10 +18,6 @@ from ai_worker.exceptions import BackendUnavailable
 from ai_worker.observability.logs import error_reason, record
 
 
-class StartFailed(RuntimeError):
-    """준비가 안 된 엔진이 있다. 메시지 = 모델 이름 목록."""
-
-
 class Supervisor:
     def __init__(self, registry: Registry, *, kill_confirm_s: float = 5.0) -> None:
         self._registry = registry

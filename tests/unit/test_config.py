@@ -41,7 +41,12 @@ def test_parse_ok_and_settings_pass_through():
 
 
 @pytest.mark.parametrize("changes, where", [
-    ({"queues__0__models": ["nope"]}, "not_declared"),
+    ({"modles": []}, "unknown_key"),
+    ({"models": "qwen-chat"}, "models"),
+    ({"queues": {"name": "llm"}}, "queues"),
+    ({"aws": "ap-northeast-2"}, "aws"),
+    ({"timing": False}, "timing"),
+    ({"timing": []}, "timing"),
     ({"queues__0__models": ["qwen-chat"]}, "wrong_task"),
     ({"queues__0__task": "chat"}, "task"),
     ({"models__0__backend": "jeff.remote"}, "backend"),
@@ -58,6 +63,24 @@ def test_parse_rejects(changes, where):
     with pytest.raises(ConfigError) as info:
         parse(cfg(**changes))
     assert where in str(info.value) and "sk-123" not in str(info.value)
+
+
+def test_queue_may_list_model_this_node_does_not_have():
+    assert parse(cfg(queues__0__models=["nope"])).queues[0].models == ("nope",)
+
+
+@pytest.mark.parametrize("empty", [None, []])
+def test_models_and_queues_may_be_empty(empty):
+    c = parse({"node": {"id": "n1"}, "models": empty, "queues": empty})
+    assert c.models == () and c.queues == ()
+    assert parse({"node": {"id": "n1"}}).queues == ()
+
+
+def test_result_queue_still_required_when_queues_exist():
+    data = cfg()
+    del data["result_queue"]
+    with pytest.raises(ConfigError):
+        parse(data)
 
 
 def test_load_reads_key_from_env_file_env_wins(tmp_path):

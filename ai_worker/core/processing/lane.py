@@ -1,6 +1,6 @@
 """큐 하나의 루프: 슬롯 확보 → 받기 → 해석(codec) → 실행 맡기기 → 결과 직렬화·보내기 → 삭제 → 반납. (6단계)
 
-- 이 큐의 모델이 **전부 준비**일 때만 받는다 (원칙 14, 7.8 — 큐 약속을 다 지킬 수 있을 때만 그 큐를 본다).
+- 이 큐의 모델이 **하나라도 준비**일 때만 받는다. 하나도 없으면 꺼내지 않고 기다린다 (원칙 14, D57).
 - 큐 슬롯을 먼저 잡고 그 수만큼만 꺼낸다. 남은 슬롯은 바로 반납 (7.2-1). 메시지 하나 = 슬롯 하나, finally에서 반납.
 - 받은 직후부터 삭제·되돌리기가 끝날 때까지 숨김 시간을 연장한다. 모든 종료 경로에서 연장을 멈춘다 (7.5).
 - 삭제는 결과를 보낸 뒤에만 (원칙 10, 예외 없음). 기한이 지난 요청도 EXPIRED_REQUEST로 답한 뒤 지운다.
@@ -51,10 +51,13 @@ class Lane:
         stop_wait = asyncio.ensure_future(stopping.wait())
         try:
             while not stopping.is_set():
-                if not await self._until(self._all_ready(), stop_wait):
-                    break
                 if not await self._until(self._slots.wait_free(), stop_wait):
                     break
+                # 준비 확인은 꺼내기 바로 앞에서: 슬롯을 기다리는 동안 엔진이 죽을 수 있다 (Codex 20-1)
+                if not await self._until(self._any_ready(), stop_wait):
+                    break
+                if not any(e.is_ready for e in self._engines):  # 확인이 끝나고 깨어나는 사이 죽은 경우 (Codex 20재-1)
+                    continue
                 n = self._slots.take_up_to(MAX_RECEIVE)
                 messages: Sequence[ReceivedMessage] = ()
                 try:
@@ -92,11 +95,17 @@ class Lane:
             await asyncio.gather(*pending, return_exceptions=True)
         return len(pending)
 
-    async def _all_ready(self) -> None:
+    async def _any_ready(self) -> None:
+        logged = False
         while True:
             signals = [e.change_signal() for e in self._engines]  # 확인보다 먼저 잡는다: 그 사이 변화도 신호에 남는다
-            if all(e.is_ready for e in self._engines):
+            if any(e.is_ready for e in self._engines):
                 return
+            if not logged:  # 쉬기 시작할 때 한 번만
+                record("queue_waiting", queue=self.queue.name, reason="no_ready_engine")
+                logged = True
+            if not signals:  # 이 노드에 이 큐의 모델이 하나도 없음: 종료 신호까지 쉰다
+                await asyncio.Event().wait()
             waiting = [asyncio.ensure_future(s.wait()) for s in signals]
             try:
                 await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)

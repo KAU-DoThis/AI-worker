@@ -1,7 +1,8 @@
 """node.yaml 모양·검증 규칙: dataclasses로 직접 검사한다 (pydantic 없음, D33). (6단계)
 
 - 경로·주소·키 이름은 이 설정에만 있다. 요청은 모델 '이름'만 부른다 (원칙 16).
-- 큐마다 task(jeff/llm)와 받을 모델 목록(큐 약속, 7.8)을 적고, 그 모델은 전부 이 노드에 선언돼 있어야 한다.
+- 큐마다 task(jeff/llm)와 받을 모델 목록을 적는다. 이 노드에 없는 모델이 적혀 있어도 된다 (D57).
+- models·queues는 비어 있어도 된다. 모르는 칸 이름(오타)·깨진 값은 ConfigError.
 - 모델의 백엔드 종류는 그 모델을 받는 큐의 task와 맞아야 한다 (jeff 큐에 LLM 엔진을 물리지 않음).
 - 키 값은 여기 없다. api_key_env = .env·환경 변수의 이름만.
 """
@@ -25,6 +26,9 @@ _NAME_RE = re.compile(r"[A-Za-z0-9._:/-]{1,128}")  # v1 코덱의 모델 이름 
 _NODE_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}")  # v1 결과 봉투의 node_id 규칙과 같다 ('/' 없음, Codex 14-2)
 _ENV_RE = re.compile(r"[A-Z_][A-Z0-9_]{0,63}")
 _MODEL_KEYS = {"name", "backend", "python", "max_concurrency", "api_key_env", "load_timeout_s", "gpu", "vram_gb"}
+
+
+_ROOT_KEYS = {"node", "gpus", "queues", "result_queue", "aws", "timing", "models"}
 
 
 class ConfigError(ValueError):
@@ -80,6 +84,24 @@ def _need(data: Mapping[str, Any], key: str, kind: type, where: str) -> Any:
     return value
 
 
+def _list(data: Mapping[str, Any], key: str) -> list[Any]:
+    value = data.get(key)
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ConfigError(key)
+    return value
+
+
+def _dict(data: Mapping[str, Any], key: str) -> Mapping[str, Any]:
+    value = data.get(key)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ConfigError(key)
+    return value
+
+
 def _positive(value: Any, where: str, *, integer: bool = False, most: float = 86400) -> Any:
     """양수이고 유한하며 상한 이하 (YAML .nan·.inf 차단, Codex 12-5). 시간 기본 상한 = 하루."""
     ok_types = (int,) if integer else (int, float)
@@ -91,13 +113,15 @@ def _positive(value: Any, where: str, *, integer: bool = False, most: float = 86
 def parse(data: Any) -> NodeConfig:
     if not isinstance(data, dict):
         raise ConfigError("root")
+    if set(data) - _ROOT_KEYS:  # models·queues가 비어도 켜지므로, 칸 이름 오타는 여기서 잡는다 (D57)
+        raise ConfigError("root.unknown_key")
     node = _need(data, "node", dict, "root")
     node_id = _need(node, "id", str, "node")
     if not _NODE_ID_RE.fullmatch(node_id):
         raise ConfigError("node.id")
 
     models: list[ModelConfig] = []
-    for i, raw in enumerate(data.get("models") or []):
+    for i, raw in enumerate(_list(data, "models")):
         where = f"models[{i}]"
         if not isinstance(raw, dict):
             raise ConfigError(where)
@@ -121,15 +145,13 @@ def parse(data: Any) -> NodeConfig:
             load_timeout_s=_positive(raw.get("load_timeout_s", 300.0), f"{where}.load_timeout_s", most=3600),
             settings=settings,
         ))
-    if not models:
-        raise ConfigError("models")
     names = [m.name for m in models]
     if len(set(names)) != len(names):
         raise ConfigError("models.name_duplicate")
     by_name = {m.name: m for m in models}
 
     queues: list[QueueConfig] = []
-    for i, raw in enumerate(data.get("queues") or []):
+    for i, raw in enumerate(_list(data, "queues")):
         where = f"queues[{i}]"
         if not isinstance(raw, dict):
             raise ConfigError(where)
@@ -143,30 +165,26 @@ def parse(data: Any) -> NodeConfig:
             raise ConfigError(f"{where}.models")
         for model_name in listed:
             model = by_name.get(model_name)
-            if model is None:
-                raise ConfigError(f"{where}.models.not_declared")  # 큐 약속을 다 못 지키면 그 큐를 보면 안 된다 (7.8)
-            if model.task != task:
+            if model is not None and model.task != task:
                 raise ConfigError(f"{where}.models.wrong_task")
         queues.append(QueueConfig(
             name=name, task=task, url=url, models=tuple(listed),
             max_inflight=_positive(raw.get("max_inflight", 4), f"{where}.max_inflight", integer=True, most=1024),
         ))
-    if not queues:
-        raise ConfigError("queues")
     if len({q.name for q in queues}) != len(queues) or len({q.url for q in queues}) != len(queues):
         raise ConfigError("queues.duplicate")
 
-    result = _need(data, "result_queue", dict, "root")
-    result_url = _need(result, "url", str, "result_queue")
+    result_url = ""
+    if queues or data.get("result_queue") is not None:  # 볼 큐가 없으면 결과 큐도 없어도 된다
+        result = _need(data, "result_queue", dict, "root")
+        result_url = _need(result, "url", str, "result_queue")
     if result_url in {q.url for q in queues}:
         raise ConfigError("result_queue.same_as_request_queue")
 
-    region = data.get("aws", {}).get("region") if isinstance(data.get("aws"), dict) else None
+    region = _dict(data, "aws").get("region")
     if region is not None and not isinstance(region, str):
         raise ConfigError("aws.region")
-    timing = data.get("timing") or {}
-    if not isinstance(timing, dict):
-        raise ConfigError("timing")
+    timing = _dict(data, "timing")
     visibility = _positive(timing.get("visibility_s", 60), "timing.visibility_s", integer=True, most=43200)
     if visibility < 6:
         raise ConfigError("timing.visibility_s")  # 연장 주기(1/3)가 너무 짧아진다

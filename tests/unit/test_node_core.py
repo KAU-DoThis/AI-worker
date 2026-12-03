@@ -12,7 +12,7 @@ import pytest
 from ai_worker.config.schema import QueueConfig
 from ai_worker.core.models.engine_state import EngineState, State
 from ai_worker.core.models.registry import ModelEntry, Registry
-from ai_worker.core.models.supervisor import StartFailed, Supervisor
+from ai_worker.core.models.supervisor import Supervisor
 from ai_worker.core.processing.executor import Executor
 from ai_worker.core.processing.lane import Lane
 from ai_worker.core.processing.scheduler import Slots
@@ -398,18 +398,110 @@ def test_one_engine_start_failure_does_not_block_other_queue():
     assert rig.sources["jeff"].received_count == {}
 
 
-def test_all_engines_failing_stops_node_before_receiving():
+def test_all_engines_failing_keeps_node_running_without_receiving(caplog):
+    """자식이 하나도 준비 안 돼도 부모는 켜져 있고, 종료 신호에만 꺼진다 (D57)."""
+    caplog.set_level(logging.INFO, logger="ai_worker")
+
     async def go():
         rig = Rig()
         rig.jeff.ready_fails = True
         rig.llm.ready_fails = True
         put(rig.sources["llm"], llm_msg())
-        with pytest.raises(StartFailed):
-            await asyncio.wait_for(rig.node.run(), 5)
+        task = asyncio.create_task(rig.node.run())
+        await asyncio.sleep(0.3)
+        alive = not task.done()
+        rig.node.stopping.set()
+        await asyncio.wait_for(task, 5)
+        return rig, alive
+
+    rig, alive = run(go())
+    assert alive and rig.sources["llm"].received_count == {}
+    assert any('"node_waiting"' in r.getMessage() for r in caplog.records)
+    waiting = [r for r in caplog.records if '"queue_waiting"' in r.getMessage() and '"queue":"llm"' in r.getMessage()]
+    assert len(waiting) == 1  # 쉬는 동안 같은 로그를 되풀이하지 않는다
+
+
+def test_node_without_queues_or_engines_runs_until_stop():
+    async def go():
+        registry = Registry([])
+        node = WorkerNode(node_id="n1", supervisor=Supervisor(registry), registry=registry, lanes=[],
+                          shutdown_grace_s=1.0)
+        task = asyncio.create_task(node.run())
+        await asyncio.sleep(0.2)
+        alive = not task.done()
+        node.stopping.set()
+        await asyncio.wait_for(task, 5)
+        return alive
+
+    assert run(go())
+
+
+def test_queue_whose_models_are_all_absent_waits_and_other_queue_works():
+    async def go():
+        rig = Rig()
+        rig.lanes[1]._engines = ()  # Jeff 큐에 이 노드가 가진 모델이 없음
+        put(rig.sources["llm"], llm_msg())
+        put(rig.sources["jeff"], jeff_msg())
+        await rig.run_until(lambda: rig.sink.sent)
         return rig
 
     rig = run(go())
-    assert rig.sources["llm"].received_count == {}
+    assert [r["request_id"] for r in rig.results()] == [rid("r-2")]
+    assert rig.sources["jeff"].received_count == {}
+
+
+def test_queue_is_received_when_one_of_its_engines_is_ready():
+    async def go():
+        rig = Rig()
+        down = EngineState("other-model")
+        down.stopped()
+        rig.lanes[0]._engines = (down, *rig.lanes[0]._engines)
+        put(rig.sources["llm"], llm_msg())
+        await rig.run_until(lambda: rig.sink.sent)
+        return rig
+
+    assert [r["request_id"] for r in run(go()).results()] == [rid("r-2")]
+
+
+def test_engine_lost_while_waiting_for_slot_is_not_received():
+    """슬롯을 기다리는 동안 엔진이 죽으면, 슬롯이 나도 새로 꺼내지 않는다 (Codex 20-1)."""
+    async def go():
+        rig = Rig(llm_delay=0.4, inflight=1)
+        put(rig.sources["llm"], llm_msg())
+        task = asyncio.create_task(rig.node.run())
+        await until(lambda: rig.llm.invoked)
+        second = put(rig.sources["llm"], llm_msg(request_id=rid("r-9")))
+        rig.state("Qwen/Qwen3-8B", "llm").stopped()
+        await until(lambda: rig.sink.sent)
+        await asyncio.sleep(0.2)
+        rig.node.stopping.set()
+        await asyncio.wait_for(task, 5)
+        return rig, second
+
+    rig, second = run(go())
+    assert len(rig.sink.sent) == 1 and second not in rig.sources["llm"].received_count
+
+
+def test_engine_lost_between_ready_check_and_receive_is_not_received():
+    """준비 확인이 끝나고 lane이 깨어나기 전에 엔진이 죽으면 꺼내지 않는다 (Codex 20재-1)."""
+    async def go():
+        rig = Rig()
+        lane, check = rig.lanes[0], rig.lanes[0]._any_ready
+        times = 0
+
+        async def check_then_die():
+            nonlocal times
+            await check()
+            times += 1
+            rig.state("Qwen/Qwen3-8B", "llm").stopped()
+
+        lane._any_ready = check_then_die
+        put(rig.sources["llm"], llm_msg())
+        await rig.run_until(lambda: False, timeout=0.5)
+        return rig, times
+
+    rig, times = run(go())
+    assert times == 1 and rig.sources["llm"].received_count == {}
 
 
 def test_stop_signal_during_engine_start_does_not_wait_for_ready():
