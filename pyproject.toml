@@ -25,7 +25,7 @@ shs-search = ["httpx>=0.27,<1"]   # SHS Search(웹 검색·본문 수집)도 htt
 vllm = ["vllm==0.34.0; sys_platform == 'linux'"]  # 내부 API(OpenAIServingChat)를 쓰므로 고정. vllm_backend.PINNED_VERSION과 같이 바꾼다
 llm = ["ai-worker[openai,ollama,shs-cluster]"]
 # 개발용 (노드에는 설치하지 않음)
-dev = ["pytest"]
+dev = ["pytest", "httpx>=0.27,<1"]  # httpx가 없으면 원격 백엔드 테스트가 실패 대신 건너뜀으로 넘어간다
 
 [tool.setuptools.packages.find]
 include = ["ai_worker*"]
