@@ -187,9 +187,9 @@ AI-Worker/
 
 | 약속 | 모양 |
 |---|---|
-| 요청 | `JeffRequest(meta, model, input, choices, instructions?, options)` / `LlmRequest(meta, model, messages, options)`. `meta = request_id + expires_at(필수)` |
-| 결과 | `Success(request_id, node_id, model, output, expires_at?)` / `Failure(request_id, node_id, code, model?, expires_at?)`. Jeff output = 확률만, LLM output = 엔진 응답 그대로 |
-| 추론 | `async score(model, input, choices, instructions, options, *, budget_s)` / `async generate(model, messages, options, *, budget_s)` |
+| 요청 | `JeffRequest(meta, model, input, choices, instructions?, options)` / `LlmRequest(meta, model, messages, options)` / `SearchRequest(meta, model, action, params)`(D60). `meta = request_id + expires_at(필수)` |
+| 결과 | `Success(request_id, node_id, model, output, expires_at?)` / `Failure(request_id, node_id, code, model?, expires_at?)`. Jeff output = 확률만, LLM output = 엔진 응답 그대로, 검색 output = 검색 서버 응답 그대로 |
+| 추론 | `async score(model, input, choices, instructions, options, *, budget_s)` / `async generate(model, messages, options, *, budget_s)` / `async search(model, action, params, *, budget_s)` |
 | 엔진 핸들 | `async start() → 세대`, `wait_ready / invoke / stop(세대, *, deadline)`, `on_exit(콜백)`. deadline = 부모 단조 시계 |
 | 큐 | `async receive / delete / change_visibility / release`, `async send`, codec `decode → 요청 또는 FormatError`, `encode` |
 | GPU | `async read() → [GpuMemory(index, total_bytes, free_bytes)]`, 없음 = 빈 목록, 실패 = GpuProbeError |

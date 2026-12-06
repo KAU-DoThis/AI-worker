@@ -5,7 +5,7 @@
 
 부모 → 자식
   {"t": "hello", "ipc": 1, "engine": {...}}            시작 직후 한 번. 엔진 설정(키 포함)은 argv·환경 변수가 아니라 여기로
-  {"t": "call", "id": 7, "method": "generate"|"score", "args": {...}, "budget_s": 9.5}
+  {"t": "call", "id": 7, "method": "generate"|"score"|"search", "args": {...}, "budget_s": 9.5}
   {"t": "cancel", "id": 7}                              기한 초과. 자식은 그 호출을 멈추고 cancelled로 답한다
   {"t": "shutdown"}                                     정상 종료
 자식 → 부모
@@ -42,7 +42,7 @@ _CODE_RE = re.compile(r"[a-z_]{1,40}")  # fatal 코드
 def reason_of(error: BaseException) -> str | None:
     """엔진 예외에 붙은 고정 원인 코드. 허용 목록(observability.logs.safe_reason)에 있는 값만 싣는다."""
     return safe_reason(error.args[0]) if error.args else None
-METHODS = frozenset({"generate", "score"})
+METHODS = frozenset({"generate", "score", "search"})
 
 
 class IpcError(ValueError):

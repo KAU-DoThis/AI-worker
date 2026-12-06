@@ -21,7 +21,7 @@ from typing import Any, BinaryIO
 from ai_worker.exceptions import InferenceTimeout, WorkerError
 from ai_worker.host import ipc
 from ai_worker.schemas.errors import ErrorCode
-from ai_worker.schemas.internal import Choice, JeffScore, LlmResponse
+from ai_worker.schemas.internal import Choice, JeffScore, LlmResponse, SearchResult
 
 
 def build_engine(backend: str, settings: Mapping[str, Any], served: str) -> tuple[str, Any]:
@@ -47,6 +47,9 @@ def build_engine(backend: str, settings: Mapping[str, Any], served: str) -> tupl
                                              poll_interval_s=settings.get("poll_interval_s", 0.5),
                                              extra={k: settings[k] for k in ("keep_alive",) if k in settings},
                                              features=settings.get("features"))
+    if backend == "search.shs":  # 승현 검색 서버 (웹 검색·본문 수집, D60)
+        from ai_worker.inference.search.shs_search_backend import ShsSearchBackend
+        return "search", ShsSearchBackend(base_url=settings["base_url"], api_key=settings.get("api_key"))
     if backend == "debug.echo":
         from ai_worker.inference.echo import EchoEngine
         return "generate", EchoEngine(settings)
@@ -193,6 +196,14 @@ class Child:
             if not isinstance(out, LlmResponse):
                 raise _Code(ErrorCode.BACKEND_ERROR)
             return {"response": dict(out.response)}
+        if message.method == "search":
+            action, params = args.get("action"), args.get("params")
+            if action not in ("query", "fetch") or not isinstance(params, dict):
+                raise _Code(ErrorCode.BAD_REQUEST)
+            out = await self._engine.search(self._served, action, params, budget_s=message.budget_s)
+            if not isinstance(out, SearchResult):
+                raise _Code(ErrorCode.BACKEND_ERROR)
+            return {"data": dict(out.data)}
         raw_choices, inp = args.get("choices"), args.get("input")
         if not isinstance(raw_choices, list) or not isinstance(inp, dict):
             raise _Code(ErrorCode.BAD_REQUEST)

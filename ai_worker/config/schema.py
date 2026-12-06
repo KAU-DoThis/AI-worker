@@ -1,7 +1,7 @@
 """node.yaml 모양·검증 규칙: dataclasses로 직접 검사한다 (pydantic 없음, D33). (6단계)
 
 - 경로·주소·키 이름은 이 설정에만 있다. 요청은 모델 '이름'만 부른다 (원칙 16).
-- 큐마다 task(jeff/llm)와 받을 모델 목록을 적는다. 이 노드에 없는 모델이 적혀 있어도 된다 (D57).
+- 큐마다 task(jeff/llm/search)와 받을 모델 목록을 적는다. 이 노드에 없는 모델이 적혀 있어도 된다 (D57).
 - models·queues는 비어 있어도 된다. 모르는 칸 이름(오타)·깨진 값은 ConfigError.
 - 모델의 백엔드 종류는 그 모델을 받는 큐의 task와 맞아야 한다 (jeff 큐에 LLM 엔진을 물리지 않음).
 - 키 값은 여기 없다. api_key_env = .env·환경 변수의 이름만.
@@ -22,8 +22,9 @@ BACKEND_TASK = {
     "llm.ollama": "llm",
     "llm.shs_cluster": "llm",
     "debug.echo": "llm",
+    "search.shs": "search",
 }
-REMOTE_BACKENDS = frozenset({"llm.openai", "llm.ollama", "llm.shs_cluster"})  # 워커 밖 서버를 부르는 백엔드 (D58)
+REMOTE_BACKENDS = frozenset({"llm.openai", "llm.ollama", "llm.shs_cluster", "search.shs"})  # 워커 밖 서버를 부르는 백엔드 (D58)
 _NAME_RE = re.compile(r"[A-Za-z0-9._:/-]{1,128}")  # v1 코덱의 모델 이름 규칙과 같다
 _NODE_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}")  # v1 결과 봉투의 node_id 규칙과 같다 ('/' 없음, Codex 14-2)
 _ENV_RE = re.compile(r"[A-Z_][A-Z0-9_]{0,63}")
@@ -59,7 +60,7 @@ class ModelConfig:
 @dataclass(frozen=True, slots=True)
 class QueueConfig:
     name: str
-    task: str           # jeff / llm
+    task: str           # jeff / llm / search
     url: str
     models: tuple[str, ...]
     max_inflight: int = 4   # 이 큐에서 동시에 처리할 메시지 수 (큐 슬롯)
@@ -163,7 +164,7 @@ def parse(data: Any) -> NodeConfig:
             raise ConfigError(where)
         name = _need(raw, "name", str, where)
         task = _need(raw, "task", str, where)
-        if task not in ("jeff", "llm"):
+        if task not in ("jeff", "llm", "search"):
             raise ConfigError(f"{where}.task")
         url = _need(raw, "url", str, where)
         listed = raw.get("models")

@@ -19,6 +19,7 @@ from .errors import RETRYABLE, ErrorCode
 from .internal import (
     JEFF,
     LLM,
+    SEARCH,
     Choice,
     Failure,
     FormatError,
@@ -29,6 +30,8 @@ from .internal import (
     LlmRequest,
     LlmResponse,
     RequestMeta,
+    SearchRequest,
+    SearchResult,
     Success,
     TaskKind,
 )
@@ -47,6 +50,13 @@ _JEFF_KEYS = frozenset({"model", "state", "choices", "instructions"})
 _LLM_KEYS = frozenset({"model", "messages", "tools", "options", "response_format"})
 _LLM_OPTION_DEFAULTS = {"temperature": 0.3, "max_tokens": 1024, "top_p": 1}
 _TASKS = {JEFF: "jeff.decide", LLM: "llm.chat"}
+# 검색 큐 하나에 두 작업 (D60, 잠정: AI 서버에 검색이 생기면 승현 형식에 맞춘다). 안쪽 칸 = shs-search API 칸 이름 그대로
+_SEARCH_TASKS = {"search.query": "query", "search.fetch": "fetch"}
+_QUERY_KEYS = frozenset({"model", "q", "language", "categories", "pageno", "time_range", "safesearch", "engines"})
+_QUERY_TEXT = ("language", "categories", "time_range", "engines")  # 있으면 비지 않은 글자. 값은 검색 서버가 판단
+_FETCH_KEYS = frozenset({"model", "url", "urls", "format", "max_chars"})
+_FETCH_FORMATS = frozenset({"markdown", "txt"})
+MAX_FETCH_URLS = 5      # /fetch/batch 상한 (명세)
 
 # 안쪽 오류 코드 → 프로토콜 코드와 진단 문장. 문장은 고정이다 (요청 내용·엔진 문구를 싣지 않음, 원칙 17).
 _ERRORS = {
@@ -73,8 +83,8 @@ class V1Codec:
 
     def __init__(self, task: TaskKind, *, reply_to: str, max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
                  max_result_bytes: int = DEFAULT_MAX_RESULT_BYTES) -> None:
-        if task not in (JEFF, LLM):
-            raise ValueError("task must be 'jeff' or 'llm'")
+        if task not in (JEFF, LLM, SEARCH):
+            raise ValueError("task must be 'jeff', 'llm' or 'search'")
         if max_body_bytes <= 0 or max_result_bytes < 1024:
             raise ValueError("size limits too small")
         if not reply_to:
@@ -121,7 +131,7 @@ class V1Codec:
             raise _Invalid("bad_version")
         if not isinstance(data.get("task"), str):
             raise _Invalid("bad_task")
-        if data["task"] != _TASKS[self._task]:
+        if data["task"] not in (_SEARCH_TASKS if self._task == SEARCH else (_TASKS[self._task],)):
             raise _Invalid("wrong_task", ErrorCode.UNSUPPORTED_TASK)
         if not _REQUEST_KEYS.issuperset(data):
             raise _Invalid("unknown_field")
@@ -137,6 +147,10 @@ class V1Codec:
                 raise _Invalid("unknown_model", ErrorCode.MODEL_NOT_SERVED)
             raise _Invalid("bad_model")
         meta = RequestMeta(request_id=request_id, expires_at=float(expires_at))
+        if self._task == SEARCH:
+            action = _SEARCH_TASKS[data["task"]]
+            params = _query_params(payload) if action == "query" else _fetch_params(payload)
+            return SearchRequest(meta=meta, model=model, action=action, params=params)
         if self._task == JEFF:
             if not _JEFF_KEYS.issuperset(payload):
                 raise _Invalid("unknown_field")
@@ -183,6 +197,8 @@ class V1Codec:
                 out: Any = {"choice": max(probabilities, key=probabilities.__getitem__), "probabilities": probabilities}
             elif isinstance(result.output, LlmResponse):
                 out = result.output.response
+            elif isinstance(result.output, SearchResult):
+                out = result.output.data  # 검색 서버 응답 그대로 (D60)
             else:
                 raise TypeError("unknown output type")
             message = {"version": VERSION, "request_id": result.request_id, "ok": True, "result": out, "error": None}
@@ -310,3 +326,35 @@ def _llm_options(value: Any) -> dict[str, Any]:
             or type(out["max_tokens"]) is not int or not 1 <= out["max_tokens"] <= 32768:
         raise _Invalid("bad_options")
     return out
+
+
+def _query_params(payload: dict[str, Any]) -> dict[str, Any]:
+    """웹 검색(/search) 칸. 칸 종류만 본다: 값(길이·범위·언어·엔진)은 검색 서버가 판단한다 (재혁·Codex 23)."""
+    if not _QUERY_KEYS.issuperset(payload) or not _text(payload.get("q")):
+        raise _Invalid("bad_query")
+    for key in _QUERY_TEXT:
+        if key in payload and not _text(payload[key]):
+            raise _Invalid("bad_query")
+    for key in ("pageno", "safesearch"):
+        if key in payload and type(payload[key]) is not int:
+            raise _Invalid("bad_query")
+    return {k: v for k, v in payload.items() if k != "model"}
+
+
+def _fetch_params(payload: dict[str, Any]) -> dict[str, Any]:
+    """본문 수집(/fetch, /fetch/batch) 칸. url 하나 또는 urls(1~5개, 명세 상한) 중 하나만.
+    주소는 글자인지만 본다: 워커가 접속하지 않고 JSON 값으로 넘긴다. 막을 주소는 검색 서버가 거른다 (명세: 403)."""
+    if not _FETCH_KEYS.issuperset(payload) or ("url" in payload) == ("urls" in payload):
+        raise _Invalid("bad_fetch")
+    if "url" in payload:
+        if not _text(payload["url"]):
+            raise _Invalid("bad_fetch")
+    else:
+        urls = payload["urls"]
+        if not isinstance(urls, list) or not 1 <= len(urls) <= MAX_FETCH_URLS or not all(map(_text, urls)):
+            raise _Invalid("bad_fetch")
+    if "format" in payload and not (isinstance(payload["format"], str) and payload["format"] in _FETCH_FORMATS):
+        raise _Invalid("bad_fetch")  # 명세 값 (markdown·txt)
+    if "max_chars" in payload and type(payload["max_chars"]) is not int:
+        raise _Invalid("bad_fetch")
+    return {k: v for k, v in payload.items() if k != "model"}

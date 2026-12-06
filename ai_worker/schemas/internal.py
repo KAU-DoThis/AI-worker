@@ -11,9 +11,11 @@ from typing import Any, Literal
 
 from .errors import ErrorCode
 
-TaskKind = Literal["jeff", "llm"]
+TaskKind = Literal["jeff", "llm", "search"]
 JEFF: TaskKind = "jeff"
 LLM: TaskKind = "llm"
+SEARCH: TaskKind = "search"  # 웹 검색·본문 수집 (D60)
+SearchAction = Literal["query", "fetch"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,7 +54,19 @@ class LlmRequest:
     kind: TaskKind = field(default=LLM, init=False)
 
 
-InferenceRequest = JeffRequest | LlmRequest
+@dataclass(frozen=True, slots=True)
+class SearchRequest:
+    """웹 검색(query) 또는 웹페이지 본문 수집(fetch). params는 검색 서버 API 칸 그대로 (워커가 고르거나 바꾸지 않음)."""
+
+    meta: RequestMeta
+    model: str                    # 노드가 준비한 검색 엔진의 등록 이름 (원칙 16)
+    action: SearchAction
+    params: Mapping[str, Any]     # query: q·language·… / fetch: url 또는 urls·format·max_chars
+
+    kind: TaskKind = field(default=SEARCH, init=False)
+
+
+InferenceRequest = JeffRequest | LlmRequest | SearchRequest
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,7 +79,12 @@ class LlmResponse:
     response: Mapping[str, Any]  # 표준 결과 {content, tool_calls, finish_reason, structured_output} (D55)
 
 
-InferenceOutput = JeffScore | LlmResponse
+@dataclass(frozen=True, slots=True)
+class SearchResult:
+    data: Mapping[str, Any]  # 검색 서버 응답 JSON 객체 그대로 (D60)
+
+
+InferenceOutput = JeffScore | LlmResponse | SearchResult
 
 
 @dataclass(frozen=True, slots=True)

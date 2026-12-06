@@ -2,6 +2,8 @@
 
     python examples/send_one.py --config node.yaml jeff "명동칼국수"
     python examples/send_one.py --config node.yaml llm "안녕이라고만 답해"
+    python examples/send_one.py --config node.yaml search "생활비 절약 방법"        (웹 검색)
+    python examples/send_one.py --config node.yaml fetch "https://www.python.org/"  (본문 수집)
 
 - 큐 주소·모델 이름은 node.yaml에서 읽는다 (그 task의 첫 큐, 그 큐의 첫 모델).
 - 결과 큐에서 자기 request_id인 결과만 지운다. 남의 결과는 바로 다시 보이게 돌려놓는다.
@@ -29,13 +31,18 @@ INSTRUCTIONS = ("This card or bank transaction was not matched by the merchant d
 
 
 def build(task: str, model: str, text: str, ttl_s: float, reply_to: str) -> dict:
-    msg = {"version": 1, "task": {"jeff": "jeff.decide", "llm": "llm.chat"}[task], "request_id": str(uuid.uuid4()),
+    wire = {"jeff": "jeff.decide", "llm": "llm.chat", "search": "search.query", "fetch": "search.fetch"}[task]
+    msg = {"version": 1, "task": wire, "request_id": str(uuid.uuid4()),
            "reply_to": reply_to, "expires_at": math.ceil(time.time() + ttl_s)}
     if task == "jeff":
         msg["payload"] = {"model": model, "state": {"merchant_or_payee": text, "amount": 9000, "direction": "OUT",
                                     "account_type": "CARD", "occurred_at": "2026-11-18T12:30"},
                           "choices": [{"id": "slm", "description": SLM}, {"id": "ask", "description": ASK}],
                           "instructions": INSTRUCTIONS}
+    elif task == "search":
+        msg["payload"] = {"model": model, "q": text, "language": "ko-KR"}
+    elif task == "fetch":
+        msg["payload"] = {"model": model, "url": text, "max_chars": 3000}
     else:
         msg["payload"] = {"model": model, "messages": [{"role": "user", "content": text}],
                           "options": {"temperature": 0.2, "max_tokens": 64}}
@@ -46,13 +53,13 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default="node.yaml")
     ap.add_argument("--wait", type=float, default=120.0, help="결과를 기다릴 최대 초")
-    ap.add_argument("task", choices=["jeff", "llm"])
+    ap.add_argument("task", choices=["jeff", "llm", "search", "fetch"])
     ap.add_argument("text")
     args = ap.parse_args()
 
     with open(args.config, encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
-    queue = next(q for q in cfg["queues"] if q["task"] == args.task)
+    queue = next(q for q in cfg["queues"] if q["task"] == {"fetch": "search"}.get(args.task, args.task))
     result_url = cfg["result_queue"]["url"]
     sqs = boto3.client("sqs", region_name=(cfg.get("aws") or {}).get("region"))
 

@@ -1,4 +1,5 @@
-"""추론 약속: JeffEngine.score(입력, 선택지) → 확률 / LlmEngine.generate(모델, messages, 옵션) → 프로토콜 표준 결과. (2단계)
+"""추론 약속: JeffEngine.score(입력, 선택지) → 확률 / LlmEngine.generate(모델, messages, 옵션) → 프로토콜 표준 결과
+/ SearchEngine.search(모델, 작업, 칸) → 검색 서버 응답 (D60). (2단계)
 
 LLM 백엔드 추상화(원문 19행): vLLM·Ollama·OpenAI 호환은 모두 generate 하나에 붙는다.
 host의 proxy도 같은 모양이라 core는 엔진이 자식 프로세스인지 모른다.
@@ -12,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, Protocol
 
-from ai_worker.schemas.internal import Choice, JeffScore, LlmResponse
+from ai_worker.schemas.internal import Choice, JeffScore, LlmResponse, SearchAction, SearchResult
 
 
 class JeffEngine(Protocol):
@@ -39,3 +40,16 @@ class LlmEngine(Protocol):
         tools: Sequence[Mapping[str, Any]] = (),
         schema: Mapping[str, Any] | None = None,
     ) -> LlmResponse: ...
+
+
+class SearchEngine(Protocol):
+    """웹 검색 서버(shs-search) 통로 (D60). action이 부를 API를 정한다: query = 검색, fetch = 본문 수집."""
+
+    async def search(
+        self,
+        model: str,
+        action: SearchAction,
+        params: Mapping[str, Any],
+        *,
+        budget_s: float,
+    ) -> SearchResult: ...

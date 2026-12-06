@@ -10,7 +10,7 @@ gpus:                         # GPU 없는 노드는 비워 둔다.
 
 queues:                       # 이 노드가 볼 요청 큐. 모델이 하나라도 준비되면 그 큐를 받는다 (DESIGN 7.8). 비워 두면 켜진 채 기다린다.
   - name: jeff
-    task: jeff                # jeff / llm — 이 큐가 받는 요청 종류
+    task: jeff                # jeff / llm / search — 이 큐가 받는 요청 종류
     max_inflight: 2           # 이 큐에서 동시에 처리할 메시지 수
     url: https://sqs.<region>.amazonaws.com/<계정번호>/<jeff-요청-큐>
     models: [merchant-route]
@@ -19,6 +19,12 @@ queues:                       # 이 노드가 볼 요청 큐. 모델이 하나�
     max_inflight: 4
     url: https://sqs.<region>.amazonaws.com/<계정번호>/<llm-요청-큐>
     models: [default]
+  # 웹 검색 큐 (SHS Search, D60). 검색 엔진을 둔 노드만
+  # - name: search
+  #   task: search
+  #   max_inflight: 4
+  #   url: https://sqs.<region>.amazonaws.com/<계정번호>/<검색-요청-큐>
+  #   models: [web]
 
 result_queue:
   url: https://sqs.<region>.amazonaws.com/<계정번호>/<공용-결과-큐>
@@ -64,3 +70,10 @@ models:                       # 이 노드가 시작할 때 준비하는 모델 
   #   poll_interval_s: 0.5
   #   features: [json_schema]
   #   max_concurrency: 2
+  # SHS Search (웹 검색·본문 수집, D60). 요청 칸을 그대로 넘기고 서버 응답을 그대로 돌려준다
+  # - name: web
+  #   backend: search.shs
+  #   python: <검색 엔진 가상 환경(.venv-search)의 python 경로>
+  #   base_url: http://search.shs
+  #   api_key_env: SHS_FETCH_API_KEY   # 본문 수집(/fetch) 키. 값은 .env에만. 검색(/search)엔 보내지 않는다
+  #   max_concurrency: 4

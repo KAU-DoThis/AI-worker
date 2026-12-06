@@ -1,4 +1,4 @@
-"""부모 쪽: JeffEngine/LlmEngine 모양으로 자식에 전달, 대기 호출 관리, 늦은 응답 버림. (3단계)
+"""부모 쪽: JeffEngine/LlmEngine/SearchEngine 모양으로 자식에 전달, 대기 호출 관리, 늦은 응답 버림. (3단계)
 
 Connection 하나 = 자식 프로세스 하나 = 세대 하나.
 - 호출마다 ID를 붙여 보내고, 답이 오면 ID로 짝을 맞춘다.
@@ -23,7 +23,15 @@ from ai_worker.exceptions import (
 )
 from ai_worker.host import ipc
 from ai_worker.schemas.errors import ErrorCode
-from ai_worker.schemas.internal import InferenceOutput, InferenceRequest, JeffRequest, JeffScore, LlmResponse
+from ai_worker.schemas.internal import (
+    InferenceOutput,
+    InferenceRequest,
+    JeffRequest,
+    JeffScore,
+    LlmResponse,
+    SearchRequest,
+    SearchResult,
+)
 
 _ERRORS: dict[ErrorCode, type[WorkerError]] = {
     ErrorCode.BACKEND_UNAVAILABLE: BackendUnavailable,
@@ -42,6 +50,8 @@ def request_to_call(request: InferenceRequest) -> tuple[str, dict[str, Any]]:
             "choices": [{"id": c.id, "text": c.text} for c in request.choices],
             "instructions": request.instructions, "options": dict(request.options),
         }
+    if isinstance(request, SearchRequest):
+        return "search", {"model": request.model, "action": request.action, "params": dict(request.params)}
     return "generate", {"model": request.model, "messages": [dict(m) for m in request.messages],
                         "options": dict(request.options), "tools": [dict(t) for t in request.tools],
                         "schema": None if request.schema is None else dict(request.schema)}
@@ -53,6 +63,11 @@ def output_from(method: str, output: dict[str, Any]) -> InferenceOutput:
         if not isinstance(response, dict):
             raise BackendError("bad_output")
         return LlmResponse(response)
+    if method == "search":
+        data = output.get("data")
+        if not isinstance(data, dict):
+            raise BackendError("bad_output")
+        return SearchResult(data)
     probabilities = output.get("probabilities")
     if not isinstance(probabilities, dict) or not all(
             type(v) in (int, float) for v in probabilities.values()):
