@@ -24,7 +24,7 @@ queues:                       # 이 노드가 볼 요청 큐. 모델이 하나�
   #   task: search
   #   max_inflight: 4
   #   url: https://sqs.<region>.amazonaws.com/<계정번호>/<검색-요청-큐>
-  #   models: [web]
+  #   models: [web]             # 검색 요청엔 model이 없다: 검색 엔진 하나만 적는다 (D61)
 
 result_queue:
   url: https://sqs.<region>.amazonaws.com/<계정번호>/<공용-결과-큐>
@@ -70,7 +70,7 @@ models:                       # 이 노드가 시작할 때 준비하는 모델 
   #   poll_interval_s: 0.5
   #   features: [json_schema]
   #   max_concurrency: 2
-  # SHS Search (웹 검색·본문 수집, D60). 요청 칸을 그대로 넘기고 서버 응답을 그대로 돌려준다
+  # SHS Search (웹 검색·본문 수집, D60·D61). 요청은 query·url 하나, 결과는 승현 형식으로 맞춘다
   # - name: web
   #   backend: search.shs
   #   python: <검색 엔진 가상 환경(.venv-search)의 python 경로>

@@ -45,6 +45,12 @@ class BackendError(WorkerError):
     code = "BACKEND_ERROR"
 
 
+class PageUnavailable(WorkerError):
+    """검색 서버가 웹페이지 본문을 못 가져왔다고 알림 (success=false)."""
+
+    code = "PAGE_UNAVAILABLE"
+
+
 class UnsupportedFeature(WorkerError):
     """이 모델이 못 하는 기능 (설정의 features)."""
 

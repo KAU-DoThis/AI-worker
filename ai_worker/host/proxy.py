@@ -18,6 +18,7 @@ from ai_worker.exceptions import (
     BadRequest,
     InferenceTimeout,
     ModelNotServed,
+    PageUnavailable,
     UnsupportedFeature,
     WorkerError,
 )
@@ -39,6 +40,7 @@ _ERRORS: dict[ErrorCode, type[WorkerError]] = {
     ErrorCode.BAD_REQUEST: BadRequest,
     ErrorCode.BACKEND_ERROR: BackendError,
     ErrorCode.UNSUPPORTED_FEATURE: UnsupportedFeature,
+    ErrorCode.PAGE_UNAVAILABLE: PageUnavailable,
 }
 
 

@@ -25,7 +25,8 @@ def test_oom_keeps_backend_unavailable_code():
 
 def test_retryable_table_is_fixed():
     assert set(RETRYABLE) == set(ErrorCode)
-    assert {c for c, r in RETRYABLE.items() if r} == {ErrorCode.BACKEND_UNAVAILABLE, ErrorCode.TIMEOUT}
+    assert {c for c, r in RETRYABLE.items() if r} == {ErrorCode.BACKEND_UNAVAILABLE, ErrorCode.TIMEOUT,
+                                                     ErrorCode.PAGE_UNAVAILABLE}  # 승현 검색 형식
 
 
 def test_timeout_carries_stop_confirmation():

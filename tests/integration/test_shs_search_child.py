@@ -35,13 +35,13 @@ class FakeSearch(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlsplit(self.path)
         FakeSearch.seen.append(("GET", url.path, dict(parse_qsl(url.query))))
-        self._send({"query": "x", "results": [{"title": "t", "url": "https://p/", "content": "c"}],
+        self._send({"query": "x", "results": [{"title": "t", "url": "https://p.kr/a", "content": "c"}],
                     "unresponsive_engines": []})
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
         FakeSearch.seen.append(("POST", self.path, {**body, "key": self.headers.get("x-api-key")}))
-        self._send({"success": True, "url": body["url"], "content": "본문"})
+        self._send({"success": True, "requested_url": body["url"], "url": body["url"], "title": "제목", "content": "본문"})
 
 
 @pytest.fixture
@@ -63,14 +63,16 @@ def test_child_round_trip_through_search_server(server):
             "name": "web", "backend": "search.shs", "settings": {"base_url": server, "api_key": "k-1"}})
         g, _ = await started(h)
         try:
-            found = await h.invoke(g, request("query", {"q": "생활비"}), deadline=time.monotonic() + 10)
+            found = await h.invoke(g, request("query", {"query": "생활비"}), deadline=time.monotonic() + 10)
             page = await h.invoke(g, request("fetch", {"url": "https://p/"}), deadline=time.monotonic() + 10)
             return found, page
         finally:
             await h.stop(g, deadline=time.monotonic() + 10)
 
     found, page = asyncio.run(scenario())
-    assert isinstance(found, SearchResult) and found.data["results"][0]["url"] == "https://p/"
-    assert isinstance(page, SearchResult) and page.data["content"] == "본문"
+    assert isinstance(found, SearchResult)
+    assert found.data == {"results": [{"url": "https://p.kr/a", "title": "t", "snippet": "c", "source": "p.kr"}]}
+    assert isinstance(page, SearchResult)
+    assert page.data == {"requested_url": "https://p/", "url": "https://p/", "title": "제목", "content": "본문"}
     assert FakeSearch.seen == [("GET", "/search", {"q": "생활비", "format": "json"}),
                                ("POST", "/fetch", {"url": "https://p/", "key": "k-1"})]

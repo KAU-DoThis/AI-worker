@@ -5,7 +5,7 @@ Fintris의 모델 노드. **요청을 넣으면 그 요청만 한다.**
 세션·판단·재시도·결과 해석은 하지 않는다 (AI 서버 몫).
 
 - 상태 (2026-12-06): Jeff·vLLM 자체 추론, 원격 LLM(OpenAI 호환·Ollama·SHS Cluster), 웹 검색(SHS Search), SQS 큐 연결까지 동작. 실제 큐로 Jeff·vLLM·외부 OpenAI 호환 서버 왕복 확인. SHS Cluster·Search는 실제 큐 + 가짜 서버로 확인 (실제 서버는 승현 쪽에서 시험).
-- 메시지 형식: AI 서버 프로토콜에 맞췄다. 같은 요청의 결과 재전송만 남았다 (`docs/MESSAGE_V1.md`). 검색 요청 형식은 잠정이다 (AI 서버에 아직 검색이 없음, D60).
+- 메시지 형식: AI 서버 프로토콜에 맞췄다. 같은 요청의 결과 재전송만 남았다 (`docs/MESSAGE_V1.md`). 검색 큐 형식은 승현이 준 형식에 맞췄다 (D61).
 
 ## 구조
 
@@ -33,7 +33,7 @@ Fintris의 모델 노드. **요청을 넣으면 그 요청만 한다.**
 | `llm.openai` | OpenAI 호환 원격 서버 호출 (외부 OpenAI 호환 서버, 따로 띄운 vLLM 서버 등) | 윈도우·리눅스 |
 | `llm.ollama` | Ollama 호출 (개발·시험용) | 윈도우·리눅스 |
 | `llm.shs_cluster` | SHS Cluster(큰 모델)에 작업 등록 → 결과 조회. 한 번짜리 대화만, 도구 없음 (D59) | 윈도우·리눅스 |
-| `search.shs` | SHS Search 웹 검색·본문 수집. 검색 큐 전용 (D60) | 윈도우·리눅스 |
+| `search.shs` | SHS Search 웹 검색·본문 수집. 검색 큐 전용 (D60·D61) | 윈도우·리눅스 |
 
 ## 설치
 
@@ -216,19 +216,17 @@ models:
 
 ## SHS Search 연결 (웹 검색·본문 수집, `search.shs`)
 
-웹 검색은 승현 쪽 검색 서버(SHS Search)가 한다. 워커는 **검색 큐**에서 요청을 꺼내 검색 서버에 넘기고, 받은 응답을 공용 결과 큐로 돌려준다.
-클러스터·LLM과 같은 원칙이다: 요청에 적힌 대로만 부르고, 응답은 고르거나 거르지 않고 그대로 돌려준다.
+웹 검색은 승현 쪽 검색 서버(SHS Search)가 한다. 워커는 **검색 큐**에서 요청을 꺼내 검색 서버에 넘기고, 결과를 승현 형식으로 맞춰 공용 결과 큐로 돌려준다.
 
 ```
-AI 서버 → [검색 큐] → 워커(부모) → 엔진(자식, search.shs) ── GET /search ───→ SHS Search
-                                                          ── POST /fetch ──→  (본문 수집, 키 필요)
-AI 서버 ← [결과 큐] ← 워커(부모) ← 검색 서버 응답 JSON 그대로 (request_id를 붙여서)
+AI 서버 → [검색 큐] → 워커(부모) → 엔진(자식, search.shs) ── GET /search ──→ SHS Search
+                                                          ── POST /fetch ─→  (본문 수집, 키 필요)
+AI 서버 ← [결과 큐] ← 워커(부모) ← 승현 형식 결과 (request_id를 붙여서)
 ```
 
-기준은 팀 노션 「API 명세서」의 SHS Search 절이다.
-
-> **요청 형식은 잠정이다 (D60).** 지금 AI 서버에는 검색 기능이 없어서 검색 큐에 넣을 형식이 정해지지 않았다.
-> 겉봉투는 기존 프로토콜 그대로, 안쪽 칸은 노션의 SHS Search API 칸 이름 그대로 두었다. AI 서버에 검색이 생기면 그 형식에 맞춘다.
+기준은 두 가지다.
+- **큐 메시지(요청·결과) 모양**: 승현이 정한 검색 큐 형식 (12/06, D61)
+- **검색 서버 API**: 팀 노션 「API 명세서」의 SHS Search 절
 
 ### 설치
 
@@ -244,7 +242,7 @@ queues:
   - name: search
     task: search                   # 검색 큐는 search
     url: <검색 요청 큐 주소>          # dev: fintris-dev-search-requests
-    models: [web]                  # AI 서버가 요청에 적는 이름
+    models: [web]                  # 검색 엔진 하나만 (아래 모델 이름)
 
 models:
   - name: web                      # 위 큐의 models와 같은 이름
@@ -260,104 +258,102 @@ models:
 SHS_FETCH_API_KEY=<승현이 준 키>
 ```
 
+- **검색 요청에는 `model` 칸이 없다.** 워커는 검색 큐의 `models`에 적힌 검색 엔진을 쓴다. 그래서 검색 큐에는 모델을 **하나만** 적는다 (둘 이상이면 설정 오류 `queues[i].models.search_needs_one`).
 - `api_key_env`를 적었는데 `.env`·환경 변수에 값이 없으면 노드가 켜지지 않는다 (`models.web.api_key_env.missing`).
-- `api_key_env`를 안 적으면 웹 검색만 된다. 본문 수집 요청에는 보내지 않고 `INFERENCE_FAILED`(로그 `no_api_key`)로 답한다.
-- 키는 본문 수집(`/fetch`, `/fetch/batch`)에만 `X-API-Key` 헤더로 보낸다. 명세상 웹 검색(`/search`)은 키가 필요 없어서 보내지 않는다.
+- `api_key_env`를 안 적으면 웹 검색만 된다. 본문 수집 요청은 검색 서버에 보내지 않고 `INFERENCE_FAILED`(로그 `no_api_key`)로 답한다.
+- 키는 본문 수집(`/fetch`)에만 `X-API-Key` 헤더로 보낸다. 명세상 웹 검색(`/search`)은 키가 필요 없어서 보내지 않는다.
 
 ### 요청 (검색 큐)
 
-겉봉투(`version`·`request_id`·`reply_to`·`expires_at`·`payload`)는 LLM·Jeff 요청과 같다. `task`가 둘이다.
+겉봉투(`version`·`request_id`·`reply_to`·`expires_at`)는 LLM·Jeff 요청과 같다. `payload`에는 칸이 **하나뿐**이다.
 
-| `task` | 하는 일 | 검색 서버 API |
-|---|---|---|
-| `search.query` | 웹 검색: 제목·주소·요약 목록 | `GET /search` |
-| `search.fetch` | 웹페이지 본문 수집 | `POST /fetch` (주소 하나) / `POST /fetch/batch` (여러 개) |
-
-**`search.query` `payload`** (칸 이름 = 명세의 Query Parameter 이름)
-
-| 칸 | 필수 | 값 | 예 |
+| `task` | `payload` | 하는 일 | 검색 서버 API |
 |---|---|---|---|
-| `model` | O | node.yaml의 검색 엔진 이름 | `web` |
-| `q` | O | 검색어. 비지 않은 글자 | `생활비 절약 방법` |
-| `language` | | 검색 언어 | `ko-KR` |
-| `categories` | | 검색 카테고리 | `general` |
-| `pageno` | | 페이지 번호, 정수 | `1` |
-| `time_range` | | 검색 기간 | `month` |
-| `safesearch` | | 안전 검색 수준, 정수 | `1` |
-| `engines` | | 쓸 검색 엔진, 쉼표로 | `google,bing` |
-
-- `format`은 요청에 적지 않는다. 워커가 항상 `format=json`을 붙인다 (워커가 읽을 수 있는 응답 모양).
-- 값이 맞는지(있는 언어·엔진인지)는 검색 서버가 판단한다. 워커는 칸 종류만 본다.
-
-**`search.fetch` `payload`**
-
-| 칸 | 필수 | 값 |
-|---|---|---|
-| `model` | O | node.yaml의 검색 엔진 이름 |
-| `url` | 둘 중 하나 | 주소 하나(비지 않은 글자) → `/fetch` |
-| `urls` | 둘 중 하나 | 주소 1~5개 목록(명세 상한) → `/fetch/batch` |
-| `format` | | `markdown`(기본) 또는 `txt` (명세 값) |
-| `max_chars` | | 최대 반환 글자 수, 정수 (서버 기본 30000) |
-
-- **워커는 칸 종류(글자·정수·목록)만 본다.** 노션에 없는 길이·범위·주소 모양 제한은 두지 않는다. 값이 맞는지(주소 길이, 페이지 범위, 막아야 할 내부망 주소 등)는 검색 서버가 판단한다 (명세: 막힌 주소 403). 서버가 거절하면 `INFERENCE_FAILED`.
-- 본문 수집 주소는 워커가 직접 접속하지 않고 JSON 값으로 검색 서버에 넘긴다.
-
-예:
+| `web.search` | `{"query": "<검색어>"}` | 웹 검색 | `GET /search?q=<검색어>&format=json` |
+| `web.fetch` | `{"url": "<주소>"}` | 웹페이지 본문 수집 | `POST /fetch {"url": "<주소>"}` |
 
 ```json
-{"version": 1, "task": "search.query", "request_id": "<UUIDv4>", "reply_to": "<결과 큐 주소>", "expires_at": 1765000000,
- "payload": {"model": "web", "q": "생활비 절약 방법", "language": "ko-KR"}}
-{"version": 1, "task": "search.fetch", "request_id": "<UUIDv4>", "reply_to": "<결과 큐 주소>", "expires_at": 1765000000,
- "payload": {"model": "web", "url": "https://www.python.org/", "max_chars": 10000}}
+{"version": 1, "request_id": "550e8400-e29b-41d4-a716-446655440001", "task": "web.search",
+ "payload": {"query": "청년 적금 가입 조건"},
+ "reply_to": "<결과 큐 주소>", "expires_at": 1893456000}
+{"version": 1, "request_id": "550e8400-e29b-41d4-a716-446655440002", "task": "web.fetch",
+ "payload": {"url": "https://example.com/article"},
+ "reply_to": "<결과 큐 주소>", "expires_at": 1893456000}
 ```
+
+- `query`·`url`은 비지 않은 글자여야 한다. 그 밖의 칸(`model`, `language`, `max_chars`, 여러 주소 등)이 있으면 `INVALID_PAYLOAD`.
+- **워커는 칸 종류만 본다.** 검색어 길이, 주소 모양, 막아야 할 내부망 주소 같은 값 판단은 검색 서버가 한다 (명세: 막힌 주소 403). 본문 수집 주소는 워커가 직접 접속하지 않고 JSON 값으로 검색 서버에 넘긴다.
+- 검색 언어·페이지·결과 글자 수 같은 선택 칸은 보내지 않는다. 검색 서버 기본값을 쓴다 (본문은 기본 markdown, 최대 30000자).
 
 ### 결과
 
-`result`는 **검색 서버 응답 JSON 객체 그대로**다.
+**웹 검색** (`web.search`)
 
 ```json
-{"version": 1, "request_id": "<요청과 같음>", "ok": true, "error": null,
- "result": {"query": "생활비 절약 방법", "results": [{"title": "…", "url": "…", "content": "…", "engines": ["google"], "score": 1.0, "publishedDate": null}], "unresponsive_engines": []}}
+{"version": 1, "request_id": "550e8400-e29b-41d4-a716-446655440001", "ok": true, "error": null,
+ "result": {"results": [{"url": "https://example.com/savings", "title": "청년 적금 가입 안내",
+                         "snippet": "청년 대상 적금 상품의 가입 조건 안내", "source": "example.com"}]}}
 ```
 
-| 요청 | `result` |
+| 결과 칸 | 어디서 오나 |
 |---|---|
-| `search.query` | `/search` 응답: `query`, `results[]`(제목·주소·요약·엔진·점수·날짜), `unresponsive_engines` 등 |
-| `search.fetch` + `url` | `/fetch` 응답: `success`, `url`, `title`, `content`(본문), `truncated` 등 |
-| `search.fetch` + `urls` | `/fetch/batch` 응답: `results[]` (요청한 주소 순서대로) |
+| `url`, `title` | 검색 서버 `results[]`의 같은 칸 그대로 |
+| `snippet` | 검색 서버 `results[].content` (요약문). 서버가 `null`을 주면 `null` |
+| `source` | 출처 사이트 이름 = 결과 `url`의 호스트 이름 그대로 (예: `https://www.bank.co.kr/a` → `www.bank.co.kr`, `www.`도 그대로) |
 
-- `/fetch/batch`는 일부 주소만 실패할 수 있다. 실패 항목(`success: false`)도 그대로 돌려준다. 각 항목의 `success`는 AI 서버가 확인한다 (명세).
-- 응답이 없는 검색 엔진(`unresponsive_engines`)도 그대로 돌려준다.
-- 결과가 결과 큐 상한(기본 256KB)을 넘으면 `INFERENCE_FAILED`로 답한다. 검색 서버 응답은 200KB까지만 받는다. 여러 페이지를 한 번에 받을 때는 `max_chars`를 줄인다 (한글 3만 자 ≈ 90KB).
+- 검색 서버가 준 순서와 개수 그대로다. 워커가 고르거나 줄이지 않는다 (어느 사이트 결과든 다 넘긴다). 결과가 없으면 `{"results": []}`.
+- 검색 서버의 다른 칸(`score`, `engines`, `publishedDate`, `unresponsive_engines` 등)은 승현 형식에 없어서 넣지 않는다.
+
+**본문 수집** (`web.fetch`)
+
+```json
+{"version": 1, "request_id": "550e8400-e29b-41d4-a716-446655440002", "ok": true, "error": null,
+ "result": {"requested_url": "https://example.com/article", "url": "https://example.com/article",
+            "title": "청년 적금 안내", "content": "웹페이지에서 추출한 본문 내용"}}
+```
+
+- 검색 서버 `/fetch` 응답에서 네 칸만 그대로 옮긴다. `title`은 서버가 `null`을 주면 `null`이다.
+- 칸이 아예 없으면 `null`로 채우지 않고 `INFERENCE_FAILED`로 답한다. 없는 값을 지어내지 않는다 (검색 항목의 `content`도 같음).
+- 검색 서버가 `success: false`(본문을 못 가져옴)를 주면 실패로 답한다:
+
+```json
+{"version": 1, "request_id": "550e8400-e29b-41d4-a716-446655440001", "ok": false, "result": null,
+ "error": {"code": "PAGE_UNAVAILABLE", "message": "Failed to retrieve the page.", "retryable": true}}
+```
+
+- 결과가 결과 큐 상한(기본 256KB)을 넘으면 `INFERENCE_FAILED`. 검색 서버 응답은 200KB까지만 받는다 (한글 본문 3만 자 ≈ 90KB).
 
 ### 실패할 때
 
 | 상황 | 결과 큐 `error.code` | `retryable` | 로그 `reason` |
 |---|---|---|---|
-| 형식 오류 (검색어 없음, 칸 종류가 틀림, url·urls 둘 다/둘 다 없음, 주소 6개 이상, 모르는 칸 등) | `INVALID_PAYLOAD` | false | — |
+| 본문 수집 실패 (검색 서버가 `success: false`) | `PAGE_UNAVAILABLE` | **true** | `page_unavailable` |
+| 형식 오류 (`query`·`url` 없음·빈 글자·글자 아님, 모르는 칸) | `INVALID_PAYLOAD` | false | — |
 | 검색 큐에 `llm.chat` 등 다른 작업 | `UNSUPPORTED_TASK` | false | — |
-| node.yaml에 없는 이름 | `UNSUPPORTED_MODEL` | false | — |
 | 검색 서버에 연결 안 됨 | `MODEL_UNAVAILABLE` | true | `connection` |
 | HTTP 408·429·5xx | `MODEL_UNAVAILABLE` | true | `http_503` 등 |
 | HTTP 401 (키 없음·틀림), 403 (막힌 주소), 그 밖의 4xx | `INFERENCE_FAILED` | false | `http_401` · `http_403` 등 |
 | 본문 수집인데 설정에 키가 없음 | `INFERENCE_FAILED` | false | `no_api_key` |
-| 응답이 객체가 아님, `results`가 목록이 아님, `success`가 없음, batch 결과 개수가 요청한 주소 수와 다름 | `INFERENCE_FAILED` | false | `bad_response` |
+| 검색 서버 응답 모양이 다름 (`results`가 목록 아님, 항목에 `url`·`title` 글자나 `content` 칸이 없음, `success` 없음, 본문 네 칸 중 빠진 칸, 본문이 글자 아님 등) | `INFERENCE_FAILED` | false | `bad_response` |
 | 응답이 너무 큼 | `INFERENCE_FAILED` | false | `response_too_large` |
 | 요청 기한 안에 응답이 안 옴 | `EXPIRED_REQUEST` | false | — |
 
 - 검색 서버에는 취소 API가 없다. 기한이 지나면 그 요청만 실패로 답하고, 엔진은 막히지 않고 다음 요청을 받는다 (원격 규칙, D58).
-- 워커는 재시도하지 않는다. 검색어·주소·검색 결과는 로그에 남기지 않는다 (원칙 17).
+- 워커는 재시도하지 않는다. 다시 보낼지는 AI 서버가 `retryable`을 보고 정한다. 검색어·주소·검색 결과·키는 로그에 남기지 않는다 (원칙 17).
 - 워커가 켜질 때 검색 서버가 살아 있는지(`/fetch/health`)는 확인하지 않는다. 꺼져 있으면 요청이 왔을 때 `MODEL_UNAVAILABLE`로 답한다 (클러스터와 같음).
+
+### 승현과 확인할 것
+- `PAGE_UNAVAILABLE`을 `success: false` 말고도 쓰는지 (막힌 주소 403, 검색 실패 등). 지금은 `success: false`만.
 
 ### 시험
 
-- 워커 테스트: `tests/unit/test_search_codec.py`(메시지), `tests/unit/test_shs_search_backend.py`(가짜 HTTP), `tests/integration/test_shs_search_child.py`(실제 자식 프로세스 + 로컬 가짜 검색 서버).
+- 워커 테스트: `tests/unit/test_search_codec.py`(메시지, 승현 예시 그대로), `tests/unit/test_shs_search_backend.py`(가짜 HTTP), `tests/integration/test_shs_search_child.py`(실제 자식 프로세스 + 로컬 가짜 검색 서버).
 - 실제 검색 서버 시험 (검색 서버에 닿는 노드에서):
   1. `curl "http://search.shs/search?q=Python&format=json"` 와 `curl http://search.shs/fetch/health` 로 서버 확인
   2. 위 node.yaml·.env로 `python -m ai_worker --config node.yaml` → 로그에 `engine_ready model=web`
-  3. `python examples/send_one.py --config node.yaml search "생활비 절약 방법"` → 결과 큐에 `ok: true`, `result.results`
-  4. `python examples/send_one.py --config node.yaml fetch "https://www.python.org/"` → `result.success: true`, `result.content`
-- 명세에서 '설명용 예시'라고 한 응답 칸이 실제와 다르면 `ai_worker/inference/search/shs_search_backend.py`의 응답 검사(`results`·`success`)를 맞춘다.
+  3. `python examples/send_one.py --config node.yaml search "청년 적금 가입 조건"` → 결과 큐에 `ok: true`, `result.results`
+  4. `python examples/send_one.py --config node.yaml fetch "https://www.python.org/"` → `result.content`
+- 명세에서 '설명용 예시'라고 한 응답 칸이 실제와 다르면 `ai_worker/inference/search/shs_search_backend.py`의 응답 변환을 맞춘다.
 
 ## 로그
 

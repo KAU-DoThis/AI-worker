@@ -17,6 +17,7 @@ class ErrorCode(StrEnum):
     EXPIRED_REQUEST = "EXPIRED_REQUEST"          # 요청 기한이 지남 (추론 전·추론 중 모두)
     UNSUPPORTED_TASK = "UNSUPPORTED_TASK"        # 이 큐가 받지 않는 작업 이름
     UNSUPPORTED_FEATURE = "UNSUPPORTED_FEATURE"  # 모델이 못 하거나 프로토콜이 막은 기능
+    PAGE_UNAVAILABLE = "PAGE_UNAVAILABLE"        # 웹페이지 본문을 못 가져옴 (검색 서버가 success=false, 승현 형식)
 
 
 RETRYABLE = MappingProxyType({
@@ -28,4 +29,5 @@ RETRYABLE = MappingProxyType({
     ErrorCode.EXPIRED_REQUEST: False,  # 같은 요청을 다시 보내도 이미 지난 기한이다
     ErrorCode.UNSUPPORTED_TASK: False,
     ErrorCode.UNSUPPORTED_FEATURE: False,
+    ErrorCode.PAGE_UNAVAILABLE: True,   # 승현 형식: 다시 시도할 수 있음
 })

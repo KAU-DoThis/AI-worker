@@ -31,7 +31,7 @@ INSTRUCTIONS = ("This card or bank transaction was not matched by the merchant d
 
 
 def build(task: str, model: str, text: str, ttl_s: float, reply_to: str) -> dict:
-    wire = {"jeff": "jeff.decide", "llm": "llm.chat", "search": "search.query", "fetch": "search.fetch"}[task]
+    wire = {"jeff": "jeff.decide", "llm": "llm.chat", "search": "web.search", "fetch": "web.fetch"}[task]
     msg = {"version": 1, "task": wire, "request_id": str(uuid.uuid4()),
            "reply_to": reply_to, "expires_at": math.ceil(time.time() + ttl_s)}
     if task == "jeff":
@@ -40,9 +40,9 @@ def build(task: str, model: str, text: str, ttl_s: float, reply_to: str) -> dict
                           "choices": [{"id": "slm", "description": SLM}, {"id": "ask", "description": ASK}],
                           "instructions": INSTRUCTIONS}
     elif task == "search":
-        msg["payload"] = {"model": model, "q": text, "language": "ko-KR"}
+        msg["payload"] = {"query": text}  # 승현 형식: model 없음 (검색 큐에 적힌 검색 엔진)
     elif task == "fetch":
-        msg["payload"] = {"model": model, "url": text, "max_chars": 3000}
+        msg["payload"] = {"url": text}
     else:
         msg["payload"] = {"model": model, "messages": [{"role": "user", "content": text}],
                           "options": {"temperature": 0.2, "max_tokens": 64}}

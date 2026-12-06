@@ -53,7 +53,8 @@ def build_node(config: NodeConfig, registry: Registry, client) -> WorkerNode:
         for name in queue.models:
             if name not in here:
                 logs.record("model_not_here", queue=queue.name, model=name)
-        lanes.append(Lane(queue, source=SqsRequestSource(client, queue.url, visibility_s=config.visibility_s), sink=sink, codec=V1Codec(queue.task, reply_to=config.result_queue_url),
+        lanes.append(Lane(queue, source=SqsRequestSource(client, queue.url, visibility_s=config.visibility_s), sink=sink, codec=V1Codec(queue.task, reply_to=config.result_queue_url,
+                                         search_model=queue.models[0] if queue.task == "search" else None),
                           executor=executor, engines=engines, node_id=config.node_id,
                           visibility_s=config.visibility_s))
     return WorkerNode(node_id=config.node_id, supervisor=Supervisor(registry), registry=registry, lanes=lanes,

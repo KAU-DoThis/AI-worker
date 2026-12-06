@@ -227,6 +227,7 @@ all    = ["ai-worker[sqs,jeff,llm,vllm]"]
 | EXPIRED_REQUEST | X | 요청 기한이 지남 (추론 전·추론 중 모두) |
 | UNSUPPORTED_TASK | X | 이 큐가 받지 않는 작업 |
 | UNSUPPORTED_FEATURE | X | 모델이 못 하거나 프로토콜이 막은 기능 |
+| PAGE_UNAVAILABLE | O | 검색 서버가 웹페이지 본문을 못 가져옴 (승현 검색 형식, D61) |
 
 GPU 메모리 부족(OOM)은 재시도 가능한 실패로 돌려준다.
 선언 안 된 모델은 `MODEL_NOT_SERVED`, 선언된 모델인데 엔진이 죽었으면 `BACKEND_UNAVAILABLE`로 구별한다.

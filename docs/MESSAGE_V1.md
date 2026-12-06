@@ -8,11 +8,11 @@
 | 칸 | 필수 | 값 |
 |---|---|---|
 | `version` | O | 정수 `1` |
-| `task` | O | `"jeff.decide"`, `"llm.chat"`, 검색 큐는 `"search.query"`·`"search.fetch"`(잠정). 받은 큐와 다르면 `UNSUPPORTED_TASK` |
+| `task` | O | `"jeff.decide"`, `"llm.chat"`, 검색 큐는 `"web.search"`·`"web.fetch"`. 받은 큐와 다르면 `UNSUPPORTED_TASK` |
 | `request_id` | O | 소문자 UUIDv4. 결과에 그대로 붙는다 |
 | `reply_to` | O | 노드 설정의 결과 큐 주소와 글자까지 같아야 한다 |
 | `expires_at` | O | UTC 초, 양의 정수. 이미 지났으면 추론 없이 `EXPIRED_REQUEST` |
-| `payload` | O | 종류별 (아래). `model`은 이 안에 있다: 영문·숫자·`. _ : / -`, 1~128자 |
+| `payload` | O | 종류별 (아래). `model`은 이 안에 있다: 영문·숫자·`. _ : / -`, 1~128자. 검색 요청엔 `model`이 없다 |
 
 - 이 밖의 칸이 있으면 `INVALID_PAYLOAD`.
 - 형식 오류: 크기 상한(기본 256KB) 초과, 중첩 64단 초과, 중복 키, `NaN`·`Infinity`·범위 밖 숫자, UTF-8로 못 바꾸는 문자열.
@@ -50,17 +50,18 @@ LLM 성공 `result`: `{"content", "tool_calls": [{"id", "name", "arguments"(객�
 - 빈 답, 못 푸는 도구 인자·구조화 출력은 `INFERENCE_FAILED`. 스키마에 맞는지는 AI 서버가 검사한다.
 - `length`면 도구 호출과 구조화 출력은 비어 있다.
 
-## 검색 요청 `payload` (잠정, D60)
+## 검색 요청 `payload` (승현 형식, D61)
 
-AI 서버에 아직 검색이 없어 형식이 정해지지 않았다. 안쪽 칸은 팀 노션 SHS Search API 칸 이름 그대로다. AI 서버에 검색이 생기면 맞춘다.
-자세한 칸·예시·실패 표는 README의 「SHS Search 연결」.
+검색 큐 하나에 두 작업. `payload`엔 칸이 하나뿐이고 `model`이 없다 (검색 엔진은 노드의 검색 큐 설정).
+자세한 변환·예시·실패 표는 README의 「SHS Search 연결」.
 
-| `task` | 칸 |
-|---|---|
-| `search.query` | `model`, `q`(필수), `language`, `categories`, `pageno`, `time_range`, `safesearch`, `engines` |
-| `search.fetch` | `model`, `url` 또는 `urls`(1~5개) 중 하나, `format`(`markdown`·`txt`), `max_chars` |
+| `task` | `payload` | 성공 `result` |
+|---|---|---|
+| `web.search` | `{"query": "<검색어>"}` | `{"results": [{"url", "title", "snippet", "source"}]}` |
+| `web.fetch` | `{"url": "<주소>"}` | `{"requested_url", "url", "title", "content"}` |
 
-검색 성공 `result`: 검색 서버 응답 JSON 객체 그대로 (`/search`·`/fetch`·`/fetch/batch`). batch의 항목별 `success`는 AI 서버가 확인한다.
+- `query`·`url`은 비지 않은 글자. 다른 칸이 있으면 `INVALID_PAYLOAD`. 값 판단(길이·주소 모양·막을 주소)은 검색 서버가 한다.
+- 본문을 못 가져오면(검색 서버 `success: false`) `PAGE_UNAVAILABLE` (재시도 가능).
 
 ## 결과 (공용 결과 큐)
 
@@ -80,9 +81,9 @@ AI 서버에 아직 검색이 없어 형식이 정해지지 않았다. 안쪽 �
 | `INVALID_PAYLOAD` | X | 형식 오류 |
 | `EXPIRED_REQUEST` | X | 요청 기한이 지남 (추론 전·추론 중 모두) |
 | `INFERENCE_FAILED` | X | 엔진이 거절한 옵션 등 |
+| `PAGE_UNAVAILABLE` | O | 웹페이지 본문을 못 가져옴 (검색 서버 `success: false`) |
 
 `message`는 코드마다 고정된 문장이다. 재시도할지는 AI 서버가 정한다. 워커는 스스로 재시도하지 않는다.
 
 ## 아직 안 맞춘 것
-- 검색 요청 형식 (AI 서버에 검색이 생기면)
 - 같은 `request_id`가 다시 왔을 때 같은 결과 재전송

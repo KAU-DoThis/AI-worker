@@ -50,13 +50,8 @@ _JEFF_KEYS = frozenset({"model", "state", "choices", "instructions"})
 _LLM_KEYS = frozenset({"model", "messages", "tools", "options", "response_format"})
 _LLM_OPTION_DEFAULTS = {"temperature": 0.3, "max_tokens": 1024, "top_p": 1}
 _TASKS = {JEFF: "jeff.decide", LLM: "llm.chat"}
-# 검색 큐 하나에 두 작업 (D60, 잠정: AI 서버에 검색이 생기면 승현 형식에 맞춘다). 안쪽 칸 = shs-search API 칸 이름 그대로
-_SEARCH_TASKS = {"search.query": "query", "search.fetch": "fetch"}
-_QUERY_KEYS = frozenset({"model", "q", "language", "categories", "pageno", "time_range", "safesearch", "engines"})
-_QUERY_TEXT = ("language", "categories", "time_range", "engines")  # 있으면 비지 않은 글자. 값은 검색 서버가 판단
-_FETCH_KEYS = frozenset({"model", "url", "urls", "format", "max_chars"})
-_FETCH_FORMATS = frozenset({"markdown", "txt"})
-MAX_FETCH_URLS = 5      # /fetch/batch 상한 (명세)
+# 검색 큐 하나에 두 작업. 승현 형식(12/06): payload는 칸 하나뿐이고 model이 없다 (검색 엔진은 큐 설정에서, D61)
+_SEARCH_TASKS = {"web.search": ("query", "query"), "web.fetch": ("fetch", "url")}  # task → (작업, 유일한 칸)
 
 # 안쪽 오류 코드 → 프로토콜 코드와 진단 문장. 문장은 고정이다 (요청 내용·엔진 문구를 싣지 않음, 원칙 17).
 _ERRORS = {
@@ -68,6 +63,7 @@ _ERRORS = {
     ErrorCode.EXPIRED_REQUEST: ("EXPIRED_REQUEST", "Request expired."),
     ErrorCode.UNSUPPORTED_FEATURE: ("UNSUPPORTED_FEATURE", "The requested feature is not supported."),
     ErrorCode.UNSUPPORTED_TASK: ("UNSUPPORTED_TASK", "This queue does not handle the requested task."),
+    ErrorCode.PAGE_UNAVAILABLE: ("PAGE_UNAVAILABLE", "Failed to retrieve the page."),  # 승현 형식
 }
 
 
@@ -82,14 +78,17 @@ class V1Codec:
     """큐 하나에 하나. task = 이 큐가 받는 요청 종류, reply_to = 답해도 되는 결과 큐 주소 (설정 값)."""
 
     def __init__(self, task: TaskKind, *, reply_to: str, max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
-                 max_result_bytes: int = DEFAULT_MAX_RESULT_BYTES) -> None:
+                 max_result_bytes: int = DEFAULT_MAX_RESULT_BYTES, search_model: str | None = None) -> None:
         if task not in (JEFF, LLM, SEARCH):
             raise ValueError("task must be 'jeff', 'llm' or 'search'")
+        if (task == SEARCH) != (search_model is not None):
+            raise ValueError("search_model is required for the search queue only")
         if max_body_bytes <= 0 or max_result_bytes < 1024:
             raise ValueError("size limits too small")
         if not reply_to:
             raise ValueError("reply_to is required")
         self._task = task
+        self._search_model = search_model  # 검색 요청엔 model이 없다: 검색 큐에 적힌 검색 엔진 (설정)
         self._reply_to = reply_to
         self._max = max_body_bytes
         self._max_result = max_result_bytes
@@ -141,16 +140,18 @@ class V1Codec:
         payload = data.get("payload")
         if not isinstance(payload, dict):
             raise _Invalid("bad_payload")
+        meta = RequestMeta(request_id=request_id, expires_at=float(expires_at))
+        if self._task == SEARCH:
+            action, key = _SEARCH_TASKS[data["task"]]
+            if payload.keys() != {key} or not _text(payload[key]):
+                raise _Invalid("bad_search")  # 승현 형식: query 또는 url 하나 (비지 않은 글자). 값 판단은 검색 서버
+            assert self._search_model is not None
+            return SearchRequest(meta=meta, model=self._search_model, action=action, params={key: payload[key]})
         model = _match(payload.get("model"), _MODEL_RE)
         if model is None:
             if _text(payload.get("model")):  # 글자이긴 한데 이 워커가 쓸 수 없는 이름 = 없는 모델
                 raise _Invalid("unknown_model", ErrorCode.MODEL_NOT_SERVED)
             raise _Invalid("bad_model")
-        meta = RequestMeta(request_id=request_id, expires_at=float(expires_at))
-        if self._task == SEARCH:
-            action = _SEARCH_TASKS[data["task"]]
-            params = _query_params(payload) if action == "query" else _fetch_params(payload)
-            return SearchRequest(meta=meta, model=model, action=action, params=params)
         if self._task == JEFF:
             if not _JEFF_KEYS.issuperset(payload):
                 raise _Invalid("unknown_field")
@@ -198,7 +199,7 @@ class V1Codec:
             elif isinstance(result.output, LlmResponse):
                 out = result.output.response
             elif isinstance(result.output, SearchResult):
-                out = result.output.data  # 검색 서버 응답 그대로 (D60)
+                out = result.output.data  # 승현 형식으로 맞춘 검색 결과 (백엔드가 모양을 맞춤, D61)
             else:
                 raise TypeError("unknown output type")
             message = {"version": VERSION, "request_id": result.request_id, "ok": True, "result": out, "error": None}
@@ -327,34 +328,3 @@ def _llm_options(value: Any) -> dict[str, Any]:
         raise _Invalid("bad_options")
     return out
 
-
-def _query_params(payload: dict[str, Any]) -> dict[str, Any]:
-    """웹 검색(/search) 칸. 칸 종류만 본다: 값(길이·범위·언어·엔진)은 검색 서버가 판단한다 (재혁·Codex 23)."""
-    if not _QUERY_KEYS.issuperset(payload) or not _text(payload.get("q")):
-        raise _Invalid("bad_query")
-    for key in _QUERY_TEXT:
-        if key in payload and not _text(payload[key]):
-            raise _Invalid("bad_query")
-    for key in ("pageno", "safesearch"):
-        if key in payload and type(payload[key]) is not int:
-            raise _Invalid("bad_query")
-    return {k: v for k, v in payload.items() if k != "model"}
-
-
-def _fetch_params(payload: dict[str, Any]) -> dict[str, Any]:
-    """본문 수집(/fetch, /fetch/batch) 칸. url 하나 또는 urls(1~5개, 명세 상한) 중 하나만.
-    주소는 글자인지만 본다: 워커가 접속하지 않고 JSON 값으로 넘긴다. 막을 주소는 검색 서버가 거른다 (명세: 403)."""
-    if not _FETCH_KEYS.issuperset(payload) or ("url" in payload) == ("urls" in payload):
-        raise _Invalid("bad_fetch")
-    if "url" in payload:
-        if not _text(payload["url"]):
-            raise _Invalid("bad_fetch")
-    else:
-        urls = payload["urls"]
-        if not isinstance(urls, list) or not 1 <= len(urls) <= MAX_FETCH_URLS or not all(map(_text, urls)):
-            raise _Invalid("bad_fetch")
-    if "format" in payload and not (isinstance(payload["format"], str) and payload["format"] in _FETCH_FORMATS):
-        raise _Invalid("bad_fetch")  # 명세 값 (markdown·txt)
-    if "max_chars" in payload and type(payload["max_chars"]) is not int:
-        raise _Invalid("bad_fetch")
-    return {k: v for k, v in payload.items() if k != "model"}

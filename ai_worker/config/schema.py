@@ -170,6 +170,8 @@ def parse(data: Any) -> NodeConfig:
         listed = raw.get("models")
         if not isinstance(listed, list) or not listed or not all(isinstance(m, str) for m in listed):
             raise ConfigError(f"{where}.models")
+        if task == "search" and len(listed) != 1:
+            raise ConfigError(f"{where}.models.search_needs_one")  # 검색 요청엔 model이 없어 고를 수 없다 (D61)
         for model_name in listed:
             model = by_name.get(model_name)
             if model is not None and model.task != task:

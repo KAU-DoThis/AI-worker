@@ -1,4 +1,4 @@
-"""SHS Search 백엔드: 노션 API 명세서의 예시 응답으로 만든 가짜 검색 서버(httpx.MockTransport). 네트워크 없음.
+"""SHS Search 백엔드: 노션 명세의 서버 응답 → 승현 형식 결과 (D61). 가짜 서버(httpx.MockTransport), 네트워크 없음.
 
 실제 검색 서버(search.shs)는 승현 쪽 내부 주소라 실제 시험은 승현 노드에서 한다.
 """
@@ -11,7 +11,7 @@ import pytest
 httpx = pytest.importorskip("httpx")
 
 from ai_worker.contracts.inference import SearchEngine  # noqa: E402
-from ai_worker.exceptions import BackendError, BackendUnavailable, InferenceTimeout  # noqa: E402
+from ai_worker.exceptions import BackendError, BackendUnavailable, InferenceTimeout, PageUnavailable  # noqa: E402
 from ai_worker.inference.search.shs_search_backend import ShsSearchBackend  # noqa: E402
 from tests.unit.llm_helpers import SECRET, assert_clean  # noqa: E402
 from tests.unit.test_contracts_with_fakes import conforms  # noqa: E402
@@ -20,15 +20,18 @@ from tests.unit.test_llm_backends import Chunks  # noqa: E402
 BASE = "http://search.test"
 KEY = "fetch-key-123"
 
-SEARCH_REPLY = {"query": "Python", "results": [
-    {"title": "Welcome to Python.org", "url": "https://www.python.org/", "content": "The official home.",
-     "engines": ["google", "bing"], "score": 2.0, "publishedDate": None}], "unresponsive_engines": []}
-PAGE = {"success": True, "requested_url": "https://fastapi.tiangolo.com/", "url": "https://fastapi.tiangolo.com/",
-        "fetched_at": "2026-12-01T10:00:00+00:00", "elapsed_seconds": 1.42, "title": "FastAPI", "author": None,
-        "published_date": None, "description": None, "site_name": "FastAPI", "language": "en",
-        "content": "# FastAPI\n\nFastAPI is a modern web framework.", "format": "markdown", "total_chars": 42,
-        "returned_chars": 42, "truncated": False}
-BATCH = {"results": [PAGE, {"success": False, "url": "https://docs.python.org/3/", "error": "Fetch failed"}]}
+# 노션 명세 /search 응답 모양
+SEARCH_REPLY = {"query": "청년 적금", "results": [
+    {"title": "청년 적금 가입 안내", "url": "https://example.com/savings", "content": "청년 대상 적금 상품의 가입 조건 안내",
+     "engines": ["google", "bing"], "score": 2.0, "publishedDate": None},
+    {"title": "두 번째", "url": "https://www.bank.co.kr/a?b=1", "content": None, "engines": ["google"], "score": 1.0}],
+    "unresponsive_engines": []}
+# 노션 명세 /fetch 응답 모양
+PAGE = {"success": True, "requested_url": "https://example.com/article", "url": "https://example.com/article",
+        "fetched_at": "2026-12-01T10:00:00+00:00", "elapsed_seconds": 1.42, "title": "청년 적금 안내", "author": None,
+        "published_date": None, "description": None, "site_name": "Example", "language": "ko",
+        "content": "웹페이지에서 추출한 본문 내용", "format": "markdown", "total_chars": 15, "returned_chars": 15,
+        "truncated": False}
 
 
 class Server:
@@ -53,44 +56,52 @@ def test_conforms_to_search_engine():
     assert conforms(backend(Server({})), SearchEngine)
 
 
-def test_query_sends_fields_as_query_string_without_key():
+def test_search_result_in_seunghyun_shape():
     server = Server(SEARCH_REPLY)
-    params = {"q": "생활비 절약 방법", "language": "ko-KR", "pageno": 2, "safesearch": 1, "engines": "google,bing"}
-    out = run(backend(server).search("web", "query", params, budget_s=5))
-    assert out.data == SEARCH_REPLY  # 서버 응답 그대로
+    out = run(backend(server).search("web", "query", {"query": "청년 적금"}, budget_s=5))
+    assert out.data == {"results": [
+        {"url": "https://example.com/savings", "title": "청년 적금 가입 안내",
+         "snippet": "청년 대상 적금 상품의 가입 조건 안내", "source": "example.com"},
+        {"url": "https://www.bank.co.kr/a?b=1", "title": "두 번째", "snippet": None, "source": "www.bank.co.kr"}]}
     request = server.requests[0]
     url = urlsplit(str(request.url))
     assert request.method == "GET" and f"{url.scheme}://{url.netloc}{url.path}" == f"{BASE}/search"
-    assert dict(parse_qsl(url.query)) == {"q": "생활비 절약 방법", "language": "ko-KR", "pageno": "2",
-                                         "safesearch": "1", "engines": "google,bing", "format": "json"}
+    assert parse_qsl(url.query) == [("q", "청년 적금"), ("format", "json")]
     assert "x-api-key" not in request.headers  # 명세: /search는 키 없음
 
 
 def test_query_text_cannot_inject_extra_parameters():
     server = Server(SEARCH_REPLY)
-    run(backend(server).search("web", "query", {"q": "a&format=html&engines=x"}, budget_s=5))
-    pairs = parse_qsl(urlsplit(str(server.requests[0].url)).query)
-    assert pairs == [("q", "a&format=html&engines=x"), ("format", "json")]
+    run(backend(server).search("web", "query", {"query": "a&format=html&engines=x"}, budget_s=5))
+    assert parse_qsl(urlsplit(str(server.requests[0].url)).query) == [("q", "a&format=html&engines=x"),
+                                                                       ("format", "json")]
 
 
-def test_fetch_one_page_with_key():
+def test_empty_search_is_ok():
+    out = run(backend(Server({"query": "x", "results": []})).search("web", "query", {"query": "x"}, budget_s=5))
+    assert out.data == {"results": []}
+
+
+def test_fetch_result_in_seunghyun_shape():
     server = Server(PAGE)
-    out = run(backend(server).search("web", "fetch", {"url": "https://fastapi.tiangolo.com/", "max_chars": 10000},
-                                     budget_s=5))
-    assert out.data == PAGE
+    out = run(backend(server).search("web", "fetch", {"url": "https://example.com/article"}, budget_s=5))
+    assert out.data == {"requested_url": "https://example.com/article", "url": "https://example.com/article",
+                        "title": "청년 적금 안내", "content": "웹페이지에서 추출한 본문 내용"}
     request = server.requests[0]
     assert request.method == "POST" and str(request.url) == f"{BASE}/fetch"
     assert request.headers["x-api-key"] == KEY
-    assert json.loads(request.content) == {"url": "https://fastapi.tiangolo.com/", "max_chars": 10000}
+    assert json.loads(request.content) == {"url": "https://example.com/article"}
 
 
-def test_fetch_batch_keeps_per_item_failures():
-    server = Server(BATCH)
-    urls = ["https://fastapi.tiangolo.com/", "https://docs.python.org/3/"]
-    out = run(backend(server).search("web", "fetch", {"urls": urls, "format": "markdown"}, budget_s=5))
-    assert out.data == BATCH  # 실패 항목도 그대로 (받는 쪽이 success 확인)
-    assert str(server.requests[0].url) == f"{BASE}/fetch/batch"
-    assert json.loads(server.requests[0].content) == {"urls": urls, "format": "markdown"}
+def test_fetch_title_may_be_null():
+    out = run(backend(Server({**PAGE, "title": None})).search("web", "fetch", {"url": "https://a.b/"}, budget_s=5))
+    assert out.data["title"] is None
+
+
+def test_server_says_page_failed():
+    with pytest.raises(PageUnavailable):
+        run(backend(Server({"success": False, "url": "https://a.b/", "error": "Fetch failed"})).search(
+            "web", "fetch", {"url": "https://a.b/"}, budget_s=5))
 
 
 def test_fetch_without_key_sends_nothing():
@@ -101,12 +112,19 @@ def test_fetch_without_key_sends_nothing():
 
 
 @pytest.mark.parametrize("action,params,body", [
-    ("query", {"q": "x"}, {"results": "none"}),
-    ("query", {"q": "x"}, {"results": [1]}),
-    ("query", {"q": "x"}, {"query": "x"}),
-    ("fetch", {"url": "https://a.b/"}, {"content": "no success flag"}),
-    ("fetch", {"urls": ["https://a.b/", "https://c.d/"]}, {"results": [PAGE]}),        # 개수가 다름
-    ("fetch", {"urls": ["https://a.b/"]}, {"results": [{"url": "https://a.b/"}]}),    # success 없음
+    ("query", {"query": "x"}, {"results": "none"}),
+    ("query", {"query": "x"}, {"query": "x"}),
+    ("query", {"query": "x"}, {"results": [1]}),
+    ("query", {"query": "x"}, {"results": [{"title": "t", "content": "c"}]}),              # url 없음
+    ("query", {"query": "x"}, {"results": [{"url": "https://a/", "content": "c"}]}),       # title 없음
+    ("query", {"query": "x"}, {"results": [{"url": "https://a/", "title": "t", "content": 3}]}),
+    ("fetch", {"url": "https://a.b/"}, {"content": "success 칸 없음"}),
+    ("fetch", {"url": "https://a.b/"}, {**PAGE, "content": None}),
+    ("fetch", {"url": "https://a.b/"}, {**PAGE, "requested_url": None}),
+    ("fetch", {"url": "https://a.b/"}, {**PAGE, "title": 3}),
+    ("fetch", {"url": "https://a.b/"}, {k: v for k, v in PAGE.items() if k != "title"}),     # 칸 없음 ≠ null (Codex 24)
+    ("fetch", {"url": "https://a.b/"}, {k: v for k, v in PAGE.items() if k != "requested_url"}),
+    ("query", {"query": "x"}, {"results": [{"url": "https://a/", "title": "t"}]}),           # content 칸 없음
 ])
 def test_unexpected_reply_is_bad_response(action, params, body):
     with pytest.raises(BackendError) as info:
@@ -132,14 +150,14 @@ def test_slow_server_times_out_without_claiming_stop():
 
     with pytest.raises(InferenceTimeout) as info:
         run(ShsSearchBackend(base_url=BASE, transport=httpx.MockTransport(slow)).search(
-            "web", "query", {"q": "x"}, budget_s=0.1))
+            "web", "query", {"query": "x"}, budget_s=0.1))
     assert info.value.stopped is False
 
 
 def test_no_budget_sends_nothing():
     server = Server(SEARCH_REPLY)
     with pytest.raises(InferenceTimeout) as info:
-        run(backend(server).search("web", "query", {"q": "x"}, budget_s=0))
+        run(backend(server).search("web", "query", {"query": "x"}, budget_s=0))
     assert info.value.stopped is True and server.requests == []
 
 
@@ -174,7 +192,10 @@ def test_node_config_and_child_build():
                         "api_key_env": "SHS_FETCH_API_KEY"}]}
     web = parse(data).model("web")
     assert web.task == "search" and web.remote and web.settings == {"base_url": BASE}
-    data["queues"][0]["task"] = "llm"
+    data["queues"][0]["models"] = ["web", "web2"]
+    with pytest.raises(ConfigError):
+        parse(data)  # 검색 요청엔 model이 없어 검색 큐엔 검색 엔진 하나만
+    data["queues"][0].update(models=["web"], task="llm")
     with pytest.raises(ConfigError):
         parse(data)  # 검색 엔진을 LLM 큐에 물리지 않는다
     method, engine = build_engine("search.shs", {"base_url": BASE, "api_key": KEY}, "web")

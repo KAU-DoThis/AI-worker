@@ -27,7 +27,7 @@ WORKER_REASONS = frozenset({
     "stale_generation", "stop_failed", "exited", "bad_options", "jeff_rejected", "media_not_allowed", "too_many_choices",
     "model_not_served", "oom", "feature_not_supported", "engine_starting", "engine_ready", "engine_blocked", "engine_stopped",
     "multi_turn", "task_failed",  # SHS Cluster: 한 번짜리 대화만, 클러스터가 작업 실패를 알림
-    "bad_action", "no_api_key",   # SHS Search: 모르는 작업, 본문 수집 키가 설정에 없음
+    "bad_action", "no_api_key", "page_unavailable",  # SHS Search: 모르는 작업, 본문 수집 키 없음, 본문 못 가져옴
 })
 _STATUS_RE = re.compile(r"(?:http|vllm)_[1-5][0-9][0-9]")  # HTTP 상태 번호 (원격 서버·vLLM)
 # 큐(SQS)·자격 증명 오류 코드. 이 밖의 AWS 코드는 aws_other
