@@ -41,6 +41,12 @@ def build_engine(backend: str, settings: Mapping[str, Any], served: str) -> tupl
     if backend == "llm.ollama":
         from ai_worker.inference.llm.ollama_backend import OllamaBackend
         return "generate", OllamaBackend(host=settings["host"], **chat)
+    if backend == "llm.shs_cluster":  # 승현 클러스터 (큰 모델, 작업 등록 → 조회)
+        from ai_worker.inference.llm.shs_cluster_backend import ShsClusterBackend
+        return "generate", ShsClusterBackend(base_url=settings["base_url"],
+                                             poll_interval_s=settings.get("poll_interval_s", 0.5),
+                                             extra={k: settings[k] for k in ("keep_alive",) if k in settings},
+                                             features=settings.get("features"))
     if backend == "debug.echo":
         from ai_worker.inference.echo import EchoEngine
         return "generate", EchoEngine(settings)

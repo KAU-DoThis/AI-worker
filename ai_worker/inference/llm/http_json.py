@@ -37,7 +37,16 @@ async def post_json(client: httpx.AsyncClient, url: str, body: Mapping[str, Any]
                     headers: Mapping[str, str], max_bytes: int) -> dict[str, Any]:
     """기한은 부르는 쪽이 asyncio.wait_for로 묶는다. httpx 예외는 부르는 쪽이 분류한다."""
     send_headers = {**headers, "accept-encoding": "identity", "content-type": "application/json"}
-    async with client.stream("POST", url, json=dict(body), headers=send_headers) as response:
+    return await _send(client.stream("POST", url, json=dict(body), headers=send_headers), max_bytes)
+
+
+async def get_json(client: httpx.AsyncClient, url: str, headers: Mapping[str, str], max_bytes: int) -> dict[str, Any]:
+    """POST와 같은 안전장치로 GET (작업 결과 조회처럼 본문 없이 읽기만 할 때)."""
+    return await _send(client.stream("GET", url, headers={**headers, "accept-encoding": "identity"}), max_bytes)
+
+
+async def _send(stream: Any, max_bytes: int) -> dict[str, Any]:
+    async with stream as response:
         status = response.status_code
         if not 200 <= status < 300:
             if status in RETRYABLE_STATUS:

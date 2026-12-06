@@ -53,3 +53,14 @@ models:                       # 이 노드가 시작할 때 준비하는 모델 
     # llm.vllm에서 도구를 쓰려면 engine_args에: --enable-auto-tool-choice, --tool-call-parser, hermes
     # 길이(--max-model-len)는 입력 + max_tokens(채팅 계획은 2048)가 들어가게
     max_concurrency: 4
+  # SHS Cluster (큰 모델). 작업 등록 → 조회 방식이라 OpenAI 호환 통로와 다르다 (D59)
+  # 한 번짜리 대화([system,] user)만 넘긴다. 도구는 못 하고, json_schema는 features에 적은 노드만 (format json으로 보냄)
+  # - name: big
+  #   backend: llm.shs_cluster
+  #   python: <LLM 엔진 가상 환경의 python 경로>
+  #   base_url: http://cluster.shs
+  #   served_name: <클러스터 모델 id, /api/catalog/executors/llm_generate의 models[].id>
+  #   keep_alive: 5m
+  #   poll_interval_s: 0.5
+  #   features: [json_schema]
+  #   max_concurrency: 2
