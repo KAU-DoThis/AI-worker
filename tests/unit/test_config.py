@@ -15,8 +15,8 @@ BASE = {
     "result_queue": {"url": "https://sqs/result"},
     "models": [
         {"name": "jeff-fintris", "backend": "debug.echo_jeff", "python": "py"},
-        {"name": "qwen-chat", "backend": "llm.openai", "python": "py", "base_url": "https://school/v1",
-         "served_name": "Qwen", "api_key_env": "SCHOOL_KEY", "max_concurrency": 3},
+        {"name": "qwen-chat", "backend": "llm.openai", "python": "py", "base_url": "https://remote.example/v1",
+         "served_name": "Qwen", "api_key_env": "REMOTE_KEY", "max_concurrency": 3},
     ],
 }
 
@@ -37,7 +37,7 @@ def test_parse_ok_and_settings_pass_through():
     qwen = c.model("qwen-chat")
     assert qwen.task == "llm" and qwen.max_concurrency == 3
     assert qwen.remote and not c.model("jeff-fintris").remote
-    assert qwen.settings == {"base_url": "https://school/v1", "served_name": "Qwen"}  # 키 이름·공통 칸은 빠짐
+    assert qwen.settings == {"base_url": "https://remote.example/v1", "served_name": "Qwen"}  # 키 이름·공통 칸은 빠짐
     assert c.queues[1].max_inflight == 2 and c.visibility_s == 60
 
 
@@ -87,11 +87,11 @@ def test_result_queue_still_required_when_queues_exist():
 def test_load_reads_key_from_env_file_env_wins(tmp_path):
     import yaml
     (tmp_path / "node.yaml").write_text(yaml.safe_dump(BASE, allow_unicode=True), encoding="utf-8")
-    (tmp_path / ".env").write_text("# c\nSCHOOL_KEY='from-file'\nAWS_PROFILE=dev\n", encoding="utf-8")
+    (tmp_path / ".env").write_text("# c\nREMOTE_KEY='from-file'\nAWS_PROFILE=dev\n", encoding="utf-8")
     config, secrets, file_env = load(tmp_path / "node.yaml", environ={})
     assert secrets.for_model("qwen-chat") == "from-file" and "from-file" not in repr(secrets)
     assert file_env["AWS_PROFILE"] == "dev"
-    _, secrets2, _ = load(tmp_path / "node.yaml", environ={"SCHOOL_KEY": "from-env"})
+    _, secrets2, _ = load(tmp_path / "node.yaml", environ={"REMOTE_KEY": "from-env"})
     assert secrets2.for_model("qwen-chat") == "from-env"
 
 

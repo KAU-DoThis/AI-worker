@@ -4,7 +4,7 @@ Fintris의 모델 노드. **요청을 넣으면 그 요청만 한다.**
 요청 큐에서 꺼내서, 요청에 적힌 모델과 옵션으로 직접 추론하고, request_id를 붙여 공용 결과 큐로 돌려준다.
 세션·판단·재시도·결과 해석은 하지 않는다 (AI 서버 몫).
 
-- 상태 (2026-12-01): Jeff·vLLM 자체 추론, 원격 LLM(OpenAI 호환·Ollama), SQS 큐 3개 연결까지 동작. 실제 큐로 Jeff·vLLM·학교 Qwen 왕복 확인.
+- 상태 (2026-12-01): Jeff·vLLM 자체 추론, 원격 LLM(OpenAI 호환·Ollama), SQS 큐 3개 연결까지 동작. 실제 큐로 Jeff·vLLM·외부 OpenAI 호환 서버 왕복 확인.
 - 메시지 형식: AI 서버 프로토콜에 맞췄다. 같은 요청의 결과 재전송만 남았다 (`docs/MESSAGE_V1.md`).
 
 ## 구조
@@ -30,7 +30,7 @@ Fintris의 모델 노드. **요청을 넣으면 그 요청만 한다.**
 |---|---|---|
 | `jeff.local` | Jeff를 엔진 안에서 직접 추론 (선택지별 확률) | 리눅스·WSL에서 확인 |
 | `llm.vllm` | vLLM을 엔진 안에서 직접 추론 (서버·포트 없음) | 리눅스 전용 |
-| `llm.openai` | OpenAI 호환 원격 서버 호출 (학교 Qwen, 따로 띄운 vLLM 서버 등) | 윈도우·리눅스 |
+| `llm.openai` | OpenAI 호환 원격 서버 호출 (외부 OpenAI 호환 서버, 따로 띄운 vLLM 서버 등) | 윈도우·리눅스 |
 | `llm.ollama` | Ollama 호출 (개발·시험용) | 윈도우·리눅스 |
 
 ## 설치
@@ -88,7 +88,7 @@ python -m ai_worker --config node.yaml --env path/to/.env
 ## 운영할 때 지킬 것
 
 - **노드마다 자기 큐 권한이 있는 AWS 계정**을 쓴다. 권한이 없으면 로그에 `receive_failed reason=AccessDenied`가 계속 찍힌다.
-- **학교 Qwen**(OpenAI 호환)은 키 하나에 동시 2개까지다. 그 모델은 `max_concurrency: 2`, 학교 키를 쓰는 노드는 하나만 둔다. 넘으면 `BACKEND_UNAVAILABLE`(로그 `reason=http_429`).
+- **외부 OpenAI 호환 서버**는 키마다 동시 요청 한도가 있을 수 있다. 한도에 맞춰 `max_concurrency`를 정하고, 같은 키를 쓰는 노드 수도 함께 고려한다(시험한 서버는 동시 2개, 키를 쓰는 노드 하나). 넘으면 `BACKEND_UNAVAILABLE`(로그 `reason=http_429`).
 - **엔진이 죽어도 워커는 스스로 다시 켜지 않는다** (D50). 그 큐만 받지 않는다. 다시 켜려면 노드를 다시 실행한다.
 - 실패한 요청을 다시 보낼지는 AI 서버가 정한다. 워커는 `retryable`로 사실만 알린다.
 
