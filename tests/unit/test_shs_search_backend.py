@@ -85,8 +85,7 @@ def test_empty_search_is_ok():
 def test_fetch_result_in_seunghyun_shape():
     server = Server(PAGE)
     out = run(backend(server).search("web", "fetch", {"url": "https://example.com/article"}, budget_s=5))
-    assert out.data == {"requested_url": "https://example.com/article", "url": "https://example.com/article",
-                        "title": "청년 적금 안내", "content": "웹페이지에서 추출한 본문 내용"}
+    assert out.data == {"url": "https://example.com/article", "title": "청년 적금 안내", "content": "웹페이지에서 추출한 본문 내용"}
     request = server.requests[0]
     assert request.method == "POST" and str(request.url) == f"{BASE}/fetch"
     assert request.headers["x-api-key"] == KEY
@@ -120,10 +119,10 @@ def test_fetch_without_key_sends_nothing():
     ("query", {"query": "x"}, {"results": [{"url": "https://a/", "title": "t", "content": 3}]}),
     ("fetch", {"url": "https://a.b/"}, {"content": "success 칸 없음"}),
     ("fetch", {"url": "https://a.b/"}, {**PAGE, "content": None}),
-    ("fetch", {"url": "https://a.b/"}, {**PAGE, "requested_url": None}),
+    ("fetch", {"url": "https://a.b/"}, {**PAGE, "url": None}),
     ("fetch", {"url": "https://a.b/"}, {**PAGE, "title": 3}),
     ("fetch", {"url": "https://a.b/"}, {k: v for k, v in PAGE.items() if k != "title"}),     # 칸 없음 ≠ null (Codex 24)
-    ("fetch", {"url": "https://a.b/"}, {k: v for k, v in PAGE.items() if k != "requested_url"}),
+    ("fetch", {"url": "https://a.b/"}, {k: v for k, v in PAGE.items() if k != "url"}),
     ("query", {"query": "x"}, {"results": [{"url": "https://a/", "title": "t"}]}),           # content 칸 없음
 ])
 def test_unexpected_reply_is_bad_response(action, params, body):

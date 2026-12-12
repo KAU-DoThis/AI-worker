@@ -4,7 +4,7 @@
   - query: GET  {base}/search?q=<query>&format=json   키 없음
            → 결과 {"results": [{url, title, snippet, source}]}
   - fetch: POST {base}/fetch {url}   헤더 X-API-Key
-           → 결과 {requested_url, url, title, content}. success=false면 PAGE_UNAVAILABLE
+           → 결과 {url, title, content}. success=false면 PAGE_UNAVAILABLE
 
 결과 모양은 승현 형식으로 맞춘다 (모양만 바꾸고 내용은 안 바꿈, D55와 같은 일):
 - 검색 항목: url·title 그대로, snippet = 검색 서버의 content, source = 결과 주소의 호스트 이름
@@ -77,11 +77,11 @@ class ShsSearchBackend:
             raise PageUnavailable("page_unavailable")  # 서버가 본문을 못 가져왔다고 알림 (승현 형식)
         if success is not True:
             raise BackendError("bad_response")
-        fields = ("requested_url", "url", "title", "content")
+        fields = ("url", "title", "content")
         if not all(k in data for k in fields):
             raise BackendError("bad_response")  # 없는 칸을 null로 지어내지 않는다. 서버가 준 null만 null (Codex 24)
         page = {k: data[k] for k in fields}
-        if not all(isinstance(page[k], str) for k in ("requested_url", "url", "content")) \
+        if not all(isinstance(page[k], str) for k in ("url", "content")) \
                 or not isinstance(page["title"], (str, type(None))):
             raise BackendError("bad_response")
         return page

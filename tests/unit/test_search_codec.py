@@ -79,7 +79,7 @@ def test_results_match_seunghyun_examples():
                           "snippet": "청년 대상 적금 상품의 가입 조건 안내", "source": "example.com"}]}
     assert json.loads(search.encode(Success(R1, "n", "web", SearchResult(found)))) == {
         "version": 1, "request_id": R1, "ok": True, "result": found, "error": None}
-    page = {"requested_url": "https://example.com/article", "url": "https://example.com/article",
+    page = {"url": "https://example.com/article",
             "title": "청년 적금 안내", "content": "웹페이지에서 추출한 본문 내용"}
     assert json.loads(search.encode(Success(R2, "n", "web", SearchResult(page))))["result"] == page
 

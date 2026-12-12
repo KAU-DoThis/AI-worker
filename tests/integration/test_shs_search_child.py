@@ -73,6 +73,6 @@ def test_child_round_trip_through_search_server(server):
     assert isinstance(found, SearchResult)
     assert found.data == {"results": [{"url": "https://p.kr/a", "title": "t", "snippet": "c", "source": "p.kr"}]}
     assert isinstance(page, SearchResult)
-    assert page.data == {"requested_url": "https://p/", "url": "https://p/", "title": "제목", "content": "본문"}
+    assert page.data == {"url": "https://p/", "title": "제목", "content": "본문"}
     assert FakeSearch.seen == [("GET", "/search", {"q": "생활비", "format": "json"}),
                                ("POST", "/fetch", {"url": "https://p/", "key": "k-1"})]

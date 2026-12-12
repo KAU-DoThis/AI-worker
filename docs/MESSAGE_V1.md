@@ -58,7 +58,7 @@ LLM 성공 `result`: `{"content", "tool_calls": [{"id", "name", "arguments"(객�
 | `task` | `payload` | 성공 `result` |
 |---|---|---|
 | `web.search` | `{"query": "<검색어>"}` | `{"results": [{"url", "title", "snippet", "source"}]}` |
-| `web.fetch` | `{"url": "<주소>"}` | `{"requested_url", "url", "title", "content"}` |
+| `web.fetch` | `{"url": "<주소>"}` | `{"url", "title", "content"}` |
 
 - `query`·`url`은 비지 않은 글자. 다른 칸이 있으면 `INVALID_PAYLOAD`. 값 판단(길이·주소 모양·막을 주소)은 검색 서버가 한다.
 - 본문을 못 가져오면(검색 서버 `success: false`) `PAGE_UNAVAILABLE` (재시도 가능).

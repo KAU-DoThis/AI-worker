@@ -449,11 +449,11 @@ SHS_FETCH_API_KEY=<승현이 준 키>
 
 ```json
 {"version": 1, "request_id": "550e8400-e29b-41d4-a716-446655440002", "ok": true, "error": null,
- "result": {"requested_url": "https://example.com/article", "url": "https://example.com/article",
-            "title": "청년 적금 안내", "content": "웹페이지에서 추출한 본문 내용"}}
+ "result": {"url": "https://example.com/article", "title": "청년 적금 안내",
+            "content": "웹페이지에서 추출한 본문 내용"}}
 ```
 
-- 검색 서버 `/fetch` 응답에서 네 칸만 그대로 옮긴다. `title`은 서버가 `null`을 주면 `null`이다.
+- 검색 서버 `/fetch` 응답에서 세 칸만 그대로 옮긴다. `title`은 서버가 `null`을 주면 `null`이다.
 - 칸이 아예 없으면 `null`로 채우지 않고 `INFERENCE_FAILED`로 답한다. 없는 값을 지어내지 않는다 (검색 항목의 `content`도 같음).
 - 검색 서버가 `success: false`(본문을 못 가져옴)를 주면 실패로 답한다:
 
